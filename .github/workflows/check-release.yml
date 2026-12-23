@@ -60,10 +60,21 @@ jobs:
             if ! kill -0 "$app_pid" 2>/dev/null; then break; fi
             sleep 1
           done
-          if kill -0 "$app_pid" 2>/dev/null; then exit 1; fi
+          if kill -0 "$app_pid" 2>/dev/null; then
+            sample "$app_pid" 1 -file process.txt
+            head -n 75 process.txt
+            exit 1
+          fi
+          if curl -fs "$url/api/health"; then exit 1; fi
+          "Memory Hub.app/Contents/MacOS/MemoryHub" >> app.log 2>&1 &
+          app_pid=$!
+          curl -fs --retry 10 --retry-connrefused --retry-delay 1 "$url/api/state" | jq -e '.call_count==1'
+          kill -TERM "$app_pid"
+          wait "$app_pid"
           if curl -fs "$url/api/health"; then exit 1; fi
           trap - EXIT
       - name: Test the bundled runtime on two independent peers
+        if: always()
         run: |
           cp -R test "Memory Hub.app/Contents/Resources/app/"
           cd "Memory Hub.app/Contents/Resources/app"

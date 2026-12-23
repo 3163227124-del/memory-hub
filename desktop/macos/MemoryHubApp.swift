@@ -462,7 +462,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var isTerminating = false
     private var hideAfterExitingFullScreen = false
     private var hasNotifiedUnexpectedExit = false
-    private var terminationReplySent = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -504,24 +503,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if terminationReplySent {
-            return .terminateNow
-        }
+        if isTerminating { return .terminateNow }
         isTerminating = true
-
-        guard let manager = serverManager, manager.needsTermination else {
-            terminationReplySent = true
-            return .terminateNow
+        // A SIGTERM delivered on the main dispatch queue can enter AppKit's
+        // modal termination loop. Do not queue its own reply behind that event.
+        if let manager = serverManager, manager.needsTermination {
+            let finished = DispatchSemaphore(value: 0)
+            manager.stopGracefully { finished.signal() }
+            _ = finished.wait(timeout: .now() + 8)
         }
-
-        manager.stopGracefully { [weak self] in
-            DispatchQueue.main.async {
-                guard let self = self, !self.terminationReplySent else { return }
-                self.terminationReplySent = true
-                sender.reply(toApplicationShouldTerminate: true)
-            }
-        }
-        return .terminateLater
+        return .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -1019,7 +1010,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         alert.informativeText = message
         alert.addButton(withTitle: "退出")
         alert.runModal()
-        terminationReplySent = true
         NSApp.terminate(nil)
     }
 
