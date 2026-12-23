@@ -1,0 +1,28 @@
+name: macOS native launcher
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and check both application launchers
+        run: |
+          for cpu in arm64 x64
+          do
+            bin="native/MemoryHub-$cpu"
+            sh desktop/macos/build.sh --arch "$cpu" --out "$bin"
+            codesign -f -s - --identifier app.memoryhub.desktop "$bin"
+            codesign --verify "$bin"
+            file "$bin"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native
+          path: native/MemoryHub-*
+          if-no-files-found: error
+          retention-days: 1

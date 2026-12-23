@@ -1,0 +1,12 @@
+node_modules/
+dist/
+data/
+*.db*
+*.log
+.env*
+*.bundle.json
+.test-*/
+node-win-x64-*.tgz
+Memory-Hub-Windows-x64.zip
+Memory-Hub-macOS-*.zip
+playwright_chromiumdev_profile-*/
