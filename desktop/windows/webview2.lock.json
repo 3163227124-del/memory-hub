@@ -1,0 +1,40 @@
+{
+  "id": "Microsoft.Web.WebView2",
+  "version": "1.0.4402.50",
+  "url": "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4402.50/microsoft.web.webview2.1.0.4402.50.nupkg",
+  "size": 9837338,
+  "sha512": "424rmGU0W+m74G3HM6s+MvPDZa8hGdIsU87vRgVDkzKg67q5Hp2t7quzdEXWqh1KkofUHkcgwHj2dZts1fDR0Q==",
+  "sha256": "ce932a5fc2e49a050839434eec3d31f8ff0b7cb8e2ffcc79cb541b256f4b1f2b",
+  "files": [
+    {
+      "source": "lib/net462/Microsoft.Web.WebView2.Core.dll",
+      "target": "webview2/Microsoft.Web.WebView2.Core.dll",
+      "size": 703840,
+      "sha256": "e0d7ce1a7cd11f5ba3ca15986eef8fee405b40b72aa69d0fa98030baa910b9e7"
+    },
+    {
+      "source": "lib/net462/Microsoft.Web.WebView2.WinForms.dll",
+      "target": "webview2/Microsoft.Web.WebView2.WinForms.dll",
+      "size": 38792,
+      "sha256": "8427511721a4cb7ada8d0e4466a46ef34106a20f9dfdf51f3ff0b12d969ec494"
+    },
+    {
+      "source": "runtimes/win-x64/native/WebView2Loader.dll",
+      "target": "webview2/WebView2Loader.dll",
+      "size": 195424,
+      "sha256": "aab9cedc175f7c4173a864e4d8b5708ccde7a2bd5fd07ea7365e85944e6aaff3"
+    },
+    {
+      "source": "LICENSE.txt",
+      "target": "webview2/LICENSE.txt",
+      "size": 1487,
+      "sha256": "0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55"
+    },
+    {
+      "source": "NOTICE.txt",
+      "target": "webview2/NOTICE.txt",
+      "size": 3894,
+      "sha256": "106423785c5b7eba0a8e61d1837f2132e9c828e20ad530f565d981c1df60dd90"
+    }
+  ]
+}

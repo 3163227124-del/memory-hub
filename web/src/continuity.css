@@ -1,0 +1,78 @@
+/* The empty workbench owns its import button, separate from the top bar. */
+.memory-rows .empty > .row > .btn.primary:enabled { gap: 0; }
+.memory-rows .empty > .row > .btn.primary:enabled::before { content: '手动'; }
+.sidebar { scroll-padding-bottom: 72px; }
+.sidebar .sync-entry {
+  position: sticky;
+  bottom: -10px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  margin-top: auto;
+  padding: 9px 10px;
+  min-height: 44px;
+  border-top: 1px solid var(--line);
+  background: var(--sidebar-bg);
+  text-align: left;
+  color: var(--ink-2);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.sidebar .sync-entry:hover { background: var(--soft-hover); }
+.sidebar .sync-entry:focus-visible { outline-offset: -2px; }
+.sidebar .sync-entry svg { flex: none; color: var(--muted); }
+.sidebar .sync-entry span { display: grid; gap: 1px; min-width: 0; }
+.sidebar .sync-entry strong { font-size: 13px; font-weight: 600; }
+.sidebar .sync-entry small { font-size: 12px; color: var(--muted); }
+.sidebar .sync-entry[data-pending=true] :is(svg,small) { color: var(--amber); }
+.sidebar .sync-entry[data-error=true] :is(svg,small), .sync-settings .sync-error { color: var(--rose); }
+.sidebar .source-links button span { min-width: 0; overflow-wrap: anywhere; text-align: left; }
+@media (min-width: 1051px) {
+  .compact .sidebar .sync-entry { width: 38px; justify-content: center; padding-inline: 0; }
+  .compact .sidebar .sync-entry span { display: none; }
+}
+
+.sync-settings { min-width: 0; font-size: 13px; }
+.sync-settings .sync-row { padding-block: 12px; }
+.sync-settings .sync-row h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  padding: 5px 6px;
+  align-self: start;
+}
+.sync-settings h2 svg { color: var(--accent-ink); flex: none; }
+.sync-settings .sync-row > div:not([hidden]) { gap: 7px; }
+.sync-settings .row { gap: 5px 10px; }
+.sync-settings :is(.row,.between) > * { min-width: 0; max-width: 100%; }
+.sync-settings strong { color: var(--ink); font-weight: 600; }
+.sync-settings .sync-sources { min-width: 0; }
+.sync-settings .sync-sources legend { font-size: 12px; color: var(--muted); }
+.sync-settings .sync-sources .row { gap: 2px 16px; }
+.sync-settings .sync-sources label, .sync-settings .sync-minutes {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+}
+.sync-settings .sync-sources label:has(:enabled) { cursor: pointer; }
+.sync-settings .sync-sources input[type=checkbox] { flex: none; min-height: 0; border-radius: 3px; }
+.sync-settings .sync-minutes input { width: 76px; }
+.sync-settings .sync-invite { display: grid; gap: 7px; min-width: 0; }
+.sync-settings .sync-invite textarea { width: 100%; font-family: var(--font-mono); resize: vertical; overflow-wrap: anywhere; }
+.sync-settings .sync-peer { padding-top: 8px; border-top: 1px solid var(--line); gap: 6px; }
+.sync-settings :is(input,textarea,button,a) { scroll-margin-block: 70px; }
+@media (max-width: 850px) {
+  .sync-settings .sync-row { padding-block: 6px; }
+  .sync-settings .sync-row h2 { padding-inline: 0; }
+  .sync-settings .sync-row > div:not([hidden]) { padding-bottom: 8px; }
+}
+@media (max-width: 700px) {
+  .sync-settings .sync-sources .row { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 8px; }
+  .sync-settings .sync-sources label { min-height: 44px; }
+  .sync-settings .row { gap: 4px 6px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar .sync-entry, .sync-settings * { transition: none; animation: none; }
+}

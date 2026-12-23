@@ -1,0 +1,286 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+import { openDb } from '../server/db.js'
+import { memoryFields, pick } from '../server/history/store.mjs'
+import { createVersioning } from '../server/versioning.mjs'
+
+function hub(t) {
+  const db = openDb(':memory:')
+  t.after(()=>db.close())
+  const v = createVersioning(db)
+  const get = id=>db.prepare('SELECT * FROM memories WHERE id=?').get(id)
+  const sync = bundle=>v.importBundle(JSON.parse(JSON.stringify(bundle)),{preview:false})
+  return {db,v,get,sync}
+}
+const base = {project_id:'inbox',topic_key:'image.size',title:'输出图片',content:'宽度 1200px'}
+
+test('审批、拒绝、软删除、恢复、回滚和元数据快照均可追溯',t=>{
+  const {db,v,get} = hub(t)
+  const candidate = v.create({...base,status:'candidate'})
+  const id = candidate.id
+  assert.equal(v.action(id,'reject').status,'forgotten')
+  assert.equal(v.action(id,'restore').status,'candidate')
+  const approved = v.action(id,'approve')
+  const edited = v.edit(id,{content:'宽度 1600px',category:'workflow',title:'新图',topic_key:'new.topic',reason:'高清屏'})
+  assert.throws(()=>v.edit(id,{expected_rev_id:approved.current_rev_id,content:'过期'}),/刷新/)
+  assert.equal(v.action(id,'forget').status,'forgotten')
+  assert.equal(v.action(id,'restore').status,'active')
+  const restored = v.action(id,'revert',{rev_id:approved.current_rev_id,reason:'回滚显示设置'})
+  assert.equal(restored.category,'project')
+  assert.equal(restored.topic_key,base.topic_key)
+  assert.equal(restored.title,base.title)
+  assert.equal(restored.content,base.content)
+  assert.equal(restored.rev_count,8)
+  const history = v.revisions(id)
+  assert.deepEqual(history.map(r=>r.action),['revert','restore','forget','edit','approve','restore','forget','create'])
+  assert.equal(history[0].reverted_from,approved.current_rev_id)
+  assert.equal(history[0].parent_rev_id,history[1].id)
+  assert.equal(history[3].id,edited.current_rev_id)
+  assert.equal(history[3].reason,'高清屏')
+  assert.throws(()=>db.exec("UPDATE memory_revisions SET content='覆写'"),/append-only/)
+  assert.throws(()=>db.exec('DELETE FROM memory_revisions'),/append-only/)
+  assert.throws(()=>db.exec('DELETE FROM revision_details'),/append-only/)
+  assert.throws(()=>db.exec('INSERT OR REPLACE INTO memory_revisions SELECT * FROM memory_revisions LIMIT 1'),/append-only/)
+  const next = v.action(id,'supersede',{content:'宽度 1600px',reason:'重新验证'})
+  assert.equal(get(id).superseded_by_id,next.id)
+  assert.equal(get(id).status,'superseded')
+  assert.equal(v.conflicts().length,0)
+  assert.throws(()=>v.action(id,'revert',{rev_id:next.current_rev_id}),/不属于/)
+  assert.equal(get(id).rev_count,9)
+})
+
+test('任意两个版本逐行对比，保留空行、标题与状态',t=>{
+  const {v} = hub(t)
+  const a = v.create({...base,content:'一\n二\n\n四\n'})
+  v.edit(a.id,{content:'中间版本'})
+  const b = v.edit(a.id,{title:'新标题',content:'一\n叁\n\n四\n五'})
+  for (const [before,after] of [[a,b],[b,a]]) {
+    const diff = v.diff(a.id,before.current_rev_id,after.current_rev_id)
+    assert.equal(diff.lines.filter(l=>l.type!=='add').map(l=>l.text).join('\n'),before.content)
+    assert.equal(diff.lines.filter(l=>l.type!=='remove').map(l=>l.text).join('\n'),after.content)
+    assert.ok(diff.title.some(l=>l.type==='add' && l.text===after.title))
+  }
+})
+
+for (const [x,y,expected] of [
+  ['默认端口 4177','默认端口 5173','端口'],['使用 D:\\assets\\out','使用 C:\\assets\\draft','路径'],
+  ['输出路径 /var/data','输出路径 /opt/data','路径'],['使用代理','禁用代理','肯定'],['默认输出 1200px','默认输出 1600px','数值']
+]) test(`同主题冲突检测与忽略 · ${expected} · ${x}`,t=>{
+  const {v} = hub(t)
+  v.create({...base,content:x})
+  v.create({...base,content:y,project_id:null})
+  const other = v.create({...base,content:y,status:'candidate'})
+  assert.equal(v.conflicts().length,0)
+  v.action(other.id,'approve')
+  const [issue] = v.conflicts()
+  assert.ok(issue.reason.includes(expected))
+  assert.equal(issue.severity,'high')
+  v.resolve(issue.id,{action:'dismiss',reason:'场景不同'})
+  assert.equal(v.detect(),0)
+  assert.equal(v.conflicts('dismissed').length,1)
+  assert.throws(()=>v.resolve(issue.id,{action:'keep_a'}),/已经处理/)
+})
+
+test('跨主题近似内容合并为新结论，无效裁决整笔回滚',t=>{
+  const {v,get} = hub(t)
+  const a = v.create({...base,content:'封面导出的推荐宽度为 1200px'})
+  const b = v.create({...base,topic_key:'export.width',title:'建议尺寸',content:'封面导出的推荐宽度为 1600px'})
+  const [issue] = v.conflicts()
+  assert.equal(issue.severity,'medium')
+  assert.throws(()=>v.resolve(issue.id,{action:'merge',content:' '}))
+  assert.equal(v.conflicts().length,1)
+  const {memory} = v.resolve(issue.id,{action:'merge',content:'统一宽度 1400px',reason:'实测折中'})
+  assert.equal(memory.content,'统一宽度 1400px')
+  assert.equal(v.revisions(memory.id)[0].action,'merge')
+  for (const row of [a,b]) assert.equal(get(row.id).superseded_by_id,memory.id)
+  assert.equal(v.detect(),0)
+  const second = hub(t)
+  assert.equal(second.sync(v.exportBundle()).added,3)
+  assert.equal(second.v.conflicts('resolved').length,1)
+  assert.equal(second.get(a.id).superseded_by_id,memory.id)
+})
+
+test('来源校验、接续包含可用路径及其他设备路径，敏感字段、未审核与遗忘项不进入推荐',t=>{
+  const {v,db} = hub(t)
+  const root = fileURLToPath(new URL('../',import.meta.url)), missing = join(root,randomUUID())
+  const marker = randomUUID().replaceAll('-',''), secret = `sk-${marker}`
+  db.prepare('UPDATE projects SET root_paths_json=?,description=? WHERE id=?').run(JSON.stringify([root,missing]),'演示接续','inbox')
+  db.exec(`INSERT INTO sessions(id,source,external_id,project_id,title,message_count,content_hash) VALUES('s','codex','s','inbox','验收',1,'hash')`)
+  db.prepare('INSERT INTO messages(id,session_id,seq,role,content,token_estimate) VALUES(?,?,?,?,?,1)').run('m','s',5,'user',`已验证 ${secret}`)
+  assert.throws(()=>v.create({...base,source_message_id:'m',source_session_id:'wrong'}))
+  const a = v.create({...base,source_message_id:'m',source_excerpt:'伪造',reason:secret})
+  assert.equal(v.source(a.id).session.id,'s')
+  assert.equal(v.source(a.id).message.seq,5)
+  assert.equal(v.source(a.id).excerpt,'已验证 [REDACTED]')
+  const add = (category,content,status='active')=>v.create({project_id:'inbox',category,title:category,content,status})
+  add('workflow','运行 `server/versioning.mjs`')
+  add('task','核对同步结果')
+  add('failure','路径曾失效')
+  add('task','不应显示的候选','candidate')
+  v.action(add('task','不应显示的遗忘项').id,'forget')
+  const pack = v.resume('inbox')
+  assert.ok(pack.paths.some(p=>p.path===root && p.exists))
+  assert.ok(pack.paths.some(p=>p.path===missing && !p.exists))
+  assert.ok(pack.paths.some(p=>p.path.endsWith('versioning.mjs') && p.exists))
+  assert.equal(pack.sessions[0].source,'codex')
+  assert.ok(pack.sources.some(s=>s.message_id==='m' && s.revision_id===a.current_rev_id))
+  assert.ok(pack.markdown.includes('1200px') && pack.prompt.includes('核对同步结果'))
+  assert.ok(!JSON.stringify(pack).includes('不应显示'))
+  const bundle = v.exportBundle()
+  assert.deepEqual(v.exportBundle(),bundle)
+  assert.ok(!('sessions' in bundle) && !('sync_settings' in bundle))
+  assert.ok(!JSON.stringify([pack,bundle,v.source(a.id)]).includes(marker))
+  const dest = hub(t)
+  dest.sync(bundle)
+  assert.equal(dest.v.source(a.id).message,null)
+  assert.equal(dest.v.source(a.id).excerpt,'已验证 [REDACTED]')
+})
+
+test('跨设备分叉裁决形成双亲合并，反向同步收敛，重放不复活旧分支',t=>{
+  const a = hub(t), b = hub(t), c = hub(t)
+  const {id} = a.v.create(base)
+  b.sync(a.v.exportBundle())
+  const mine = a.v.edit(id,{content:'本地 1600px'})
+  const theirs = b.v.edit(id,{content:'另机 2000px'})
+  const incoming = b.v.exportBundle()
+  a.sync(incoming)
+  assert.equal(a.get(id).current_rev_id,mine.current_rev_id)
+  const [issue] = a.v.conflicts()
+  const chosen = a.v.resolve(issue.id,{action:'keep_b',reason:'采用另一台机器的结论'}).memory
+  const [tip] = a.v.revisions(id)
+  assert.equal(chosen.content,theirs.content)
+  assert.equal(tip.parent_rev_id,mine.current_rev_id)
+  assert.equal(tip.merge_parent_id,theirs.current_rev_id)
+  for (const target of [b,c]) {
+    target.sync(a.v.exportBundle())
+    assert.equal(target.get(id).current_rev_id,tip.id)
+    assert.equal(target.sync(incoming).updated,0)
+    assert.equal(target.v.conflicts().length,0)
+    assert.equal(target.v.revisions(id).length,4)
+  }
+  assert.equal(a.sync(b.v.exportBundle()).updated,0)
+})
+
+test('转发分叉沿本机分支快进，回放、再导出和双亲合并均可收敛',t=>{
+  const a = hub(t), b = hub(t), c = hub(t), d = hub(t)
+  const {id} = a.v.create(base)
+  b.sync(a.v.exportBundle())
+  const a1 = a.v.edit(id,{content:'A1'})
+  const b1 = b.v.edit(id,{content:'B1'})
+  const earlier = b.v.exportBundle()
+  c.sync(earlier)
+  const b2 = b.v.edit(id,{title:'B 的新标题',content:'B2',category:'workflow',topic_key:'branch.b'})
+  a.sync(b.v.exportBundle())
+  const forwarded = a.v.exportBundle()
+  assert.equal(forwarded.memories[0].current_rev_id,a1.current_rev_id)
+
+  const preview = c.v.importBundle(forwarded)
+  assert.equal(c.get(id).current_rev_id,b1.current_rev_id)
+  assert.equal(c.v.conflicts().length,0)
+  assert.deepEqual(c.sync(forwarded),preview)
+  assert.equal(c.get(id).current_rev_id,b2.current_rev_id)
+  assert.deepEqual(preview,{added:0,updated:1,skipped:0,conflicts:1})
+  const exported = c.v.exportBundle()
+  assert.deepEqual(exported.memories[0],{...pick(b2,memoryFields),rev_count:4})
+  assert.equal(exported.memory_conflicts.length,1)
+  const [issue] = c.v.conflicts()
+  assert.deepEqual(new Set([issue.rev_a,issue.rev_b]),new Set([a1.current_rev_id,b2.current_rev_id]))
+  assert.equal(d.sync(exported).conflicts,1)
+  assert.equal(d.get(id).current_rev_id,b2.current_rev_id)
+  for (const bundle of [forwarded,earlier,d.v.exportBundle()]) {
+    assert.deepEqual(c.sync(bundle),{added:0,updated:0,skipped:1,conflicts:0})
+    assert.deepEqual(c.v.exportBundle(),exported)
+  }
+
+  const merged = c.v.resolve(issue.id,{action:'merge',content:'A1 和 B2 的结论'}).memory
+  const [tip] = c.v.revisions(id)
+  assert.equal(tip.parent_rev_id,b2.current_rev_id)
+  assert.equal(tip.merge_parent_id,a1.current_rev_id)
+  const resolved = c.v.exportBundle()
+  for (const target of [a,b,d]) {
+    assert.equal(target.sync(resolved).updated,1)
+    assert.equal(target.sync(forwarded).skipped,1)
+    assert.equal(target.get(id).current_rev_id,merged.current_rev_id)
+    assert.equal(target.v.revisions(id).length,5)
+    assert.equal(target.v.conflicts().length,0)
+  }
+  const invalid = structuredClone(forwarded)
+  invalid.memories[0] = {...b1,rev_count:4}
+  assert.throws(()=>d.sync(invalid),/当前版本并非分支末端/)
+})
+
+test('转发两个后代时保留本机结论，双亲合并后可沿第二父链快进',t=>{
+  const a = hub(t), b = hub(t), c = hub(t), d = hub(t), e = hub(t)
+  const {id} = a.v.create(base)
+  b.sync(a.v.exportBundle())
+  a.v.edit(id,{content:'A1'})
+  const b1 = b.v.edit(id,{content:'B1'})
+  const earlier = b.v.exportBundle()
+  for (const target of [c,d]) target.sync(earlier)
+  const b2 = b.v.edit(id,{content:'B2'})
+  e.sync(b.v.exportBundle())
+  d.v.edit(id,{content:'D2'})
+  a.sync(b.v.exportBundle())
+  a.sync(d.v.exportBundle())
+  const ambiguous = a.v.exportBundle()
+  c.sync(ambiguous)
+  assert.equal(c.get(id).content,b1.content)
+  const [preserved] = c.v.revisions(id)
+  assert.equal(preserved.parent_rev_id,b1.current_rev_id)
+  assert.equal(preserved.action,'sync_import')
+  assert.deepEqual(c.v.conflicts().map(issue=>issue.b.content).sort(),['A1','B2','D2'])
+  const retained = c.v.exportBundle()
+  assert.equal(c.sync(ambiguous).skipped,1)
+  assert.deepEqual(c.v.exportBundle(),retained)
+  assert.equal(hub(t).sync(retained).conflicts,3)
+
+  d.sync(b.v.exportBundle())
+  const merged = d.v.resolve(d.v.conflicts()[0].id,{action:'merge',content:'D2 + B2'}).memory
+  assert.equal(d.v.revisions(id)[0].merge_parent_id,b2.current_rev_id)
+  a.sync(d.v.exportBundle())
+  const forwarded = a.v.exportBundle()
+  e.sync(forwarded)
+  assert.equal(e.get(id).current_rev_id,merged.current_rev_id)
+  assert.equal(e.v.conflicts().length,1)
+  assert.equal(e.sync(forwarded).skipped,1)
+  assert.equal(hub(t).sync(e.v.exportBundle()).conflicts,1)
+})
+
+test('两端相反的冲突裁决保留双方版本，拒绝相互替代的循环',t=>{
+  const a = hub(t), b = hub(t)
+  const first = a.v.create(base), second = a.v.create({...base,content:'宽度 1600px'})
+  b.sync(a.v.exportBundle())
+  for (const [side,action] of [[a,'keep_a'],[b,'keep_b']]) side.v.resolve(side.v.conflicts()[0].id,{action})
+  assert.equal(a.sync(b.v.exportBundle()).conflicts,2)
+  assert.equal(a.get(first.id).status,'active')
+  assert.equal(a.get(second.id).superseded_by_id,first.id)
+  const fork = id=>a.v.conflicts().find(c=>c.memory_a_id===id && c.memory_b_id===id)
+  assert.throws(()=>a.v.resolve(fork(first.id).id,{action:'keep_b'}),/先在对应记忆/)
+  assert.equal(a.v.conflicts().length,2)
+  a.v.resolve(fork(second.id).id,{action:'keep_b'})
+  a.v.resolve(fork(first.id).id,{action:'keep_b'})
+  assert.equal(a.v.conflicts().length,0)
+  assert.equal(b.sync(a.v.exportBundle()).conflicts,0)
+  assert.equal(b.get(first.id).superseded_by_id,second.id)
+  assert.equal(b.get(second.id).status,'active')
+})
+
+test('不可信包不能篡改相同 ID 的快照，导入失败不留下项目、版本或同步日志',t=>{
+  const a = hub(t), b = hub(t)
+  const row = a.v.create(base)
+  b.sync(a.v.exportBundle())
+  a.v.edit(row.id,{content:'已更新'})
+  a.v.create({title:'全局',content:'独立条目'})
+  const dump = ()=>['projects','memories','memory_revisions','revision_details','memory_conflicts','sync_snapshots'].map(table=>b.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all())
+  const before = dump()
+  for (const bad of [bundle=>{bundle.version++},bundle=>{bundle.memory_revisions.find(r=>r.id===row.current_rev_id).reason='篡改'},
+    bundle=>{bundle.memory_revisions[0].parent_rev_id='unknown'},bundle=>{bundle.memories[0].content='越权改写'}]) {
+    const bundle = a.v.exportBundle()
+    bad(bundle)
+    assert.throws(()=>b.sync(bundle))
+    assert.deepEqual(dump(),before)
+  }
+})

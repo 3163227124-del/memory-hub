@@ -10,3 +10,10 @@ node-win-x64-*.tgz
 Memory-Hub-Windows-x64.zip
 Memory-Hub-macOS-*.zip
 playwright_chromiumdev_profile-*/
+
+desktop/macos/build/
+__pycache__/
+Memory Hub.exe
+Memory Hub.exe.config
+webview2/
+runtime/

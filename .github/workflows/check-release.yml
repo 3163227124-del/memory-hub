@@ -1,0 +1,70 @@
+name: Verify macOS release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to verify
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            cpu: arm64
+          - runner: macos-15-intel
+            cpu: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: test
+      - name: Fetch ZIP and check its manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          PACKAGE: Memory-Hub-macOS-${{ matrix.cpu }}.zip
+        run: |
+          gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -p "$PACKAGE"
+          unzip -q "$PACKAGE"
+          shasum -a 256 --check --quiet SHA256SUMS.txt
+          file "Memory Hub.app/Contents/MacOS/MemoryHub"
+          file "Memory Hub.app/Contents/Resources/app/runtime/node"
+      - name: Start packaged desktop app, verify MCP and quit
+        env:
+          MEMORY_HUB_DB: ${{ runner.temp }}/check/hub.db
+          PORT: '24177'
+        run: |
+          set -euo pipefail
+          "Memory Hub.app/Contents/MacOS/MemoryHub" > app.log 2>&1 &
+          app_pid=$!
+          trap 'kill "$app_pid" 2>/dev/null || true' EXIT
+          url="http://127.0.0.1:$PORT"
+          for i in {1..45}; do
+            if curl -fs "$url/api/health" > health.json; then break; fi
+            sleep 1
+          done
+          jq -e '.app=="memory-hub" and .ok' health.json
+          curl -fs "$url/api/state" | jq -e '.stats.sessions==0 and .stats.active==0'
+          curl -fs -H 'Content-Type: application/json' -d '{}' "$url/api/mcp/check" | jq -e '.tools==10 and .active==0'
+          curl -fs "$url/api/continuity" | jq -e '.enabled==false and .summaries.provider=="off"'
+          curl -fs "$url/api/peers" | jq -e '.enabled==false and .peers==[]'
+          kill -TERM "$app_pid"
+          for i in {1..20}; do
+            if ! kill -0 "$app_pid" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          if kill -0 "$app_pid" 2>/dev/null; then exit 1; fi
+          if curl -fs "$url/api/health"; then exit 1; fi
+          trap - EXIT
+      - name: Test the bundled runtime on two independent peers
+        run: |
+          cp -R test "Memory Hub.app/Contents/Resources/app/"
+          cd "Memory Hub.app/Contents/Resources/app"
+          runtime/node --test tests/mcp-core.test.ts tests/mcp-stdio.test.ts test/peer-mcp.test.mjs test/summary-pipeline.test.mjs

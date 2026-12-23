@@ -1,0 +1,38 @@
+{
+  "name": "memory-hub",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "node server/index.mjs --dev",
+    "build": "vite build",
+    "start": "node server/index.mjs",
+    "sync": "node server/import.mjs",
+    "test": "node --test \"test/*.test.*\" \"tests/*.test.*\"",
+    "test:mcp": "node --test \"tests/mcp*.test.ts\"",
+    "mcp": "node server/mcp.ts",
+    "test:browser": "node scripts/ui-acceptance.mjs",
+    "verify:import": "node scripts/verify-import.mjs",
+    "test:flows": "node scripts/flows.mjs",
+    "auditdb": "node server/audit.mjs"
+  },
+  "dependencies": {
+    "diff": "^8.0.2",
+    "express": "^5.1.0",
+    "lucide-react": "^0.552.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/noto-sans-sc": "^5.3.2",
+    "@tailwindcss/vite": "^4.1.17",
+    "@vitejs/plugin-react": "^5.1.0",
+    "playwright-core": "^1.56.1",
+    "tailwindcss": "^4.1.17",
+    "vite": "^7.2.2"
+  }
+}
