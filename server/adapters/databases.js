@@ -35,14 +35,15 @@ export function* alma(db, path, warn) {
   const fields = projection(db, 'chat_messages', ['id', 'message', 'timestamp', 'created_at', 'parent_tool_call_id']);
   const order = fields.includes('timestamp') ? 'timestamp, rowid' : 'rowid';
   const rows = db.prepare(`SELECT ${fields} FROM chat_messages WHERE thread_id = ? ORDER BY ${order}`);
-  const threads = projection(db, 'chat_threads', ['id', 'title', 'workspace_id', 'model', 'created_at', 'updated_at', 'is_incognito', 'incognito']);
+  const threads = projection(db, 'chat_threads', ['id', 'title', 'workspace_id', 'model', 'created_at', 'updated_at',
+    'is_incognito', 'isIncognito', 'incognito', 'private', 'is_private', 'isPrivate', 'visibility']);
   for (const t of db.prepare(`SELECT ${threads} FROM chat_threads`).iterate()) {
     if (!t.id || privateSession(t)) continue;
     const messages = [];
     for (const row of rows.iterate(t.id)) {
       if (row.parent_tool_call_id) continue;
       const m = parse(row.message, warn);
-      if (!m) continue;
+      if (!m || privateSession(m) || m.isMeta || m.isSynthetic || m.hidden) continue;
       add(messages, m.role, m.parts ?? m.content, row.timestamp || row.created_at, row.id || m.id);
     }
     yield session(path, t.id, t.title, workspaces.get(t.workspace_id), t.model, t.created_at, t.updated_at, messages);
@@ -101,7 +102,8 @@ export function* gemini(db, path, warn) {
       FROM conversations_fts WHERE conversation_id = ? ORDER BY ${order}`);
   } catch { warn('Gemini 全文索引不可用，已回退到摘要', true); }
   const summary = projection(db, 'conversation_summaries', ['conversation_id', 'title', 'preview', 'workspace_uris',
-    'model', 'agent_name', 'created_at', 'last_modified_time', 'is_incognito', 'incognito']);
+    'model', 'agent_name', 'created_at', 'last_modified_time', 'is_incognito', 'isIncognito', 'incognito',
+    'private', 'is_private', 'isPrivate', 'visibility']);
   for (const r of db.prepare(`SELECT ${summary} FROM conversation_summaries`).iterate()) {
     if (!r.conversation_id || privateSession(r)) continue;
     const messages = [];

@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,7 +9,7 @@ import { openDb } from '../server/db.js'
 import { createVersioning } from '../server/versioning.mjs'
 import { createPeers } from '../server/peers.mjs'
 import { packet, snapshots } from '../server/peer-bundle.mjs'
-import { MAX_PACKET, rpc } from '../server/peer-transport.mjs'
+import { fail, listener, MAX_PACKET, rpc, secret } from '../server/peer-transport.mjs'
 import {
   buildTransfer, CHUNK_BYTES, createStaging, MAX_TRANSFER_BYTES, sliceChunk, TRANSFER_TTL_MS,
 } from '../server/peer-transfer.mjs'
@@ -304,4 +305,95 @@ test('超过 16 MiB 或伪造小包分块清单均被严格拒绝', async t => {
   assert.match(a.peers.status().lastError || '', /上限|413|16|超过/)
   assert.equal(b.db.prepare('SELECT count(*) n FROM memories').get().n, 0)
   assert.ok(noStagingFiles(b.stateFile))
+})
+
+test('并发推送遭遇 409 时仅在对方已收到同一版本才视为收敛，保留真实冲突、坏包、凭据失效与断线报错', async t => {
+  const { node, defer } = makeEnv(t)
+  const a = node('Race-A')
+  const emptyDb = openDb(':memory:')
+  defer(() => emptyDb.close())
+  const emptySnap = snapshots(emptyDb, createVersioning(emptyDb)).get()
+  seedLargeCandidates(a.service, 16)
+  const snapA = snapshots(a.db, a.service).get()
+
+  const peerId = randomUUID()
+  const peerKey = secret()
+  let mode = 'idle'
+  let stateCalls = 0
+  let pushChunkCalls = 0
+
+  const srv = listener({
+    loopback: true,
+    credential: identity => (identity === JSON.parse(readFileSync(a.stateFile, 'utf8')).id ? peerKey : null),
+    dispatch(route) {
+      if (route === 'state') {
+        stateCalls++
+        const converged = mode === 'idle' || (mode === 'converged-409' && stateCalls >= 2)
+        if (mode === 'auth-on-confirm' && stateCalls >= 2) fail(401)
+        return converged
+          ? { digest: snapA.digest, stateKey: snapA.stateKey, approved: true, acceptedDigest: snapA.digest, chunked: true }
+          : { digest: emptySnap.digest, stateKey: emptySnap.stateKey, approved: true, acceptedDigest: null, chunked: true }
+      }
+      if (route === 'pull') return packet(emptySnap, null)
+      if (route === 'push_begin') return { status: 'ok', offset: 0 }
+      if (route === 'push_chunk') {
+        pushChunkCalls++
+        if (mode === 'bad-400') fail(400)
+        fail(409)
+      }
+      fail(400)
+    },
+  })
+  defer(() => srv.close())
+  const srvPort = await srv.listen('127.0.0.1', 0)
+
+  await a.peers.start()
+  const { invitation } = await a.peers.run({ action: 'invite' })
+  const decoded = JSON.parse(Buffer.from(invitation, 'base64url').toString('utf8'))
+  const ac = new AbortController()
+  defer(() => ac.abort())
+  await rpc({ host: decoded.h, port: decoded.p, identity: decoded.i, key: decoded.k }, 'join', {
+    id: peerId, name: 'Race-B', key: peerKey, host: '127.0.0.1', port: srvPort,
+  }, { host: '127.0.0.1', signal: ac.signal })
+  await a.peers.run({ action: 'approve', id: a.peers.status().pending[0].id })
+
+  const runMode = async next => {
+    mode = next
+    stateCalls = 0
+    pushChunkCalls = 0
+    await a.peers.run({ action: 'sync' })
+    return a.peers.status()
+  }
+
+  // False 409 after receiver concurrently pulled snapA and cleared push staging.
+  let status = await runMode('converged-409')
+  assert.equal(status.lastError, null)
+  assert.equal(status.peers[0].online, true)
+  assert.equal(stateCalls, 2)
+  assert.equal(pushChunkCalls, 1)
+
+  // Real 409 when receiver does NOT have snapA stays surfaced.
+  status = await runMode('real-409')
+  assert.equal(status.lastError, '设备状态已变化，请重试')
+  assert.equal(status.peers[0].online, false)
+  assert.equal(stateCalls, 2)
+
+  // Corrupt/invalid 400 is never masked or retried via state confirmation.
+  status = await runMode('bad-400')
+  assert.equal(status.lastError, '配对或同步数据无效')
+  assert.equal(status.peers[0].online, false)
+  assert.equal(stateCalls, 1)
+
+  // Revocation/auth failure during state confirmation surfaces immediately.
+  status = await runMode('auth-on-confirm')
+  assert.equal(status.lastError, '对方已撤销配对或凭据失效，请重新配对')
+  assert.equal(status.peers[0].online, false)
+  assert.equal(stateCalls, 2)
+
+  // Disconnect stays surfaced as offline error.
+  await srv.close()
+  await a.peers.run({ action: 'sync' })
+  status = a.peers.status()
+  assert.equal(status.peers[0].online, false)
+  assert.ok(status.lastError)
 })

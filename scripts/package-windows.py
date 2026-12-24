@@ -73,7 +73,10 @@ try:
     with ZipFile(tmp_archive, 'w', compression=ZIP_DEFLATED, compresslevel=6) as z:
         for name in desktop_files:
             add(native/name, name)
-        for f in ('package.json','package-lock.json','Start Memory Hub.cmd','README.md','BACKUPS.md','VERSIONING.md','MCP.md','API.md','vite.config.mjs'):
+        for f in ('package.json','package-lock.json','Start Memory Hub.cmd','README.md','BACKUPS.md','VERSIONING.md','MCP.md','API.md','vite.config.mjs',
+                  'CHANGELOG.md','CONTRIBUTING.md','web/public/hub.svg','web/public/sources/LICENSE.txt',
+                  'web/public/geist-LICENSE.txt','web/public/noto-sans-sc-LICENSE.txt',
+                  'design/Memory-Hub-Overview.png','design/Memory-Hub-Auto-Import.png'):
             add(root/f)
         for folder in ('server','dist','scripts','tests'):
             for p in sorted((root/folder).rglob('*')):
@@ -123,6 +126,8 @@ try:
             original = (native if name in desktop_files else root) / name
             assert digest(original) == expected, name
         assert 'dist/tape.webp' in digests and any(name.endswith('.woff2') for name in digests)
+        for entry in ('session-start.mjs','context.mjs','decisions.mjs','refresh.mjs','setup.mjs','alma.mjs'):
+            assert 'server/agents/' + entry in digests, entry
         node=app/'runtime/node.exe'
         env={k:v for k,v in os.environ.items() if k.upper() in {'SYSTEMROOT','TEMP','TMP','USERPROFILE','PATH','APPDATA','LOCALAPPDATA','COMSPEC','WINDIR'}}
         assert subprocess.check_output([node,'--version'],env=env).decode().strip()=='v'+version

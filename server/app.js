@@ -13,6 +13,8 @@ import { registerBackupRoutes } from './backup-routes.mjs'
 import { registerLocations } from './locations.mjs'
 import { tools } from './mcp/tools.ts'
 import { checkMcp, ensureCallLog } from './mcp/diagnostics.mjs'
+import { registerAgents } from './agents/setup.mjs'
+import { registerRefreshPort } from './agents/refresh.mjs'
 import { createSummaries } from './summaries.mjs'
 import { codexLoginStatus, codexLogin } from './stage-model.mjs'
 import { gatewayStatus } from './gateway-status.mjs'
@@ -78,7 +80,7 @@ function guard(req,res,next) {
   if (!['GET','HEAD'].includes(req.method) && !req.is('application/json')) return res.status(415).json({error:'请提交 JSON'})
   next()
 }
-export function createApp({filename,db=openDb(filename),paths,backupOptions,peerOptions,continuityOptions}={}) {
+export function createApp({filename,db=openDb(filename),paths,backupOptions,peerOptions,continuityOptions,agentHome}={}) {
   const app=express()
   app.disable('x-powered-by')
   app.locals.db=db
@@ -110,17 +112,23 @@ export function createApp({filename,db=openDb(filename),paths,backupOptions,peer
   const lastCall=db.prepare('SELECT max(id) AS id FROM mcp_calls')
   const collectionStatus=()=>({...continuity.status(),summaries:summaries.status(),lastMcpCall:lastCall.get().id})
   get('/continuity',collectionStatus)
-  post('/continuity',async({body})=>{
+  post('/continuity',async({body,socket})=>{
     if (Object.hasOwn(body,'action')) {
       check(['scan','organize'].includes(body.action),'不支持的采集操作')
       await continuity.run({action:body.action})
     } else {
       await continuity.configure(body)
+      if (body.enabled && continuity.status().autoRemember) registerRefreshPort(db,socket.localPort)
       summaries.selectionChanged()
     }
     return collectionStatus()
   })
   post('/mcp/check',()=>checkMcp(db,mcpEntry))
+  post('/agents/refresh',async()=>{
+    await continuity.refreshForAgent()
+    return {ok:true}
+  })
+  registerAgents({get,post,db,home:agentHome,refresh:continuity.refreshForAgent})
   post('/summaries',({body})=>summaries.configure(body))
   let login
   get('/subscription',async()=>({status:login?'pending':await codexLoginStatus()}))

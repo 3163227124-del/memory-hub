@@ -133,6 +133,63 @@ test('Gemini JSONL 应用更新与撤回，优先用户可见内容，私密标�
   assert.deepEqual(await read('gemini-native', root), { sessions: [expected(file, 'stream', 'gemini')], warnings: [] });
 });
 
+test('Gemini 原生会话无 cwd 时读取安全 .project_root，拒绝链接、异常和含凭据路径', async t => {
+  const root = fixture(t)['gemini-native'];
+  const sandbox = dirname(dirname(root));
+  const proj = join(sandbox, "p dir's");
+  const other = join(sandbox, 'other');
+  mkdirSync(proj, { recursive: true });
+  const writeCase = (slug, id, headerExtra = {}) => {
+    const dir = join(root, slug, 'chats');
+    const file = save(join(dir, 'session-' + id + '.jsonl'), [
+      { sessionId: id, projectHash: 'hash', kind: 'main', startTime: start, lastUpdated: end, ...headerExtra },
+      { id: 'u', type: 'user', content: [{ text: '问题' }], timestamp: start },
+      { id: 'a', type: 'gemini', content: '回答', model: 'gemini', timestamp: end },
+    ]);
+    return { dir, base: join(root, slug), file };
+  };
+
+  const matched = writeCase('matched', 'm1');
+  writeFileSync(join(matched.base, '.project_root'), '\uFEFF' + proj + '\r\n');
+  const preferMeta = writeCase('prefer', 'm2', { cwd: other });
+  writeFileSync(join(preferMeta.base, '.project_root'), proj);
+  writeCase('missing', 'm3');
+
+  const hardTarget = save(join(sandbox, 'root-target.txt'), proj);
+  const hardCase = writeCase('hardlink', 'm4');
+  linkSync(hardTarget, join(hardCase.base, '.project_root'));
+
+  const badContents = [
+    ['rel', 'relative/proj'],
+    ['unc', '\\\\server\\share\\proj'],
+    ['dotdot', proj + (process.platform === 'win32' ? '\\..\\other' : '/../other')],
+    ['multi', proj + '\n' + sentinel],
+    ['masked', join(proj, 'sk-1234567890abcdef')],
+    ['over', proj + 'a'.repeat(4200)],
+  ];
+  for (const [slug, value] of badContents) {
+    const c = writeCase(slug, slug);
+    writeFileSync(join(c.base, '.project_root'), value);
+  }
+  const symlinkTarget = save(join(sandbox, 'sym-target.txt'), sentinel);
+  const symCase = writeCase('symlink', 'm5');
+  try {
+    symlinkSync(symlinkTarget, join(symCase.base, '.project_root'), 'file');
+  } catch {
+    // Windows without symlink privilege may skip creating file symlinks.
+  }
+
+  const result = await read('gemini-native', root);
+  const byId = new Map(result.sessions.map(s => [s.external_id, s.cwd]));
+  assert.equal(result.warnings.length, 0);
+  assert.equal(byId.get('m1'), proj);
+  assert.equal(byId.get('m2'), other);
+  assert.equal(byId.get('m3'), null);
+  assert.equal(byId.get('m4'), null);
+  assert.equal(byId.get('m5'), null);
+  for (const [slug] of badContents) assert.equal(byId.get(slug), null, slug);
+});
+
 // https://github.com/anomalyco/opencode/blob/v1.2.10/packages/opencode/src/session/session.sql.ts
 function opencode(path) {
   mkdirSync(dirname(path), { recursive: true });

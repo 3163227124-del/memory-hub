@@ -533,14 +533,27 @@ export function createPeers({
         if (converged) pushStaging.clear()
         if (!converged) {
           const base = (remoteAccepted && sentBaselines.get(remoteAccepted)) || null
+          const confirmRemote = async () => {
+            const reply = await rpc(target, 'state', { digest: localSnap.digest, stateKey: localSnap.stateKey, approved: true }, act)
+            if (!isCurrent() || !digestValue(reply?.digest) || !digestValue(reply?.stateKey)) return null
+            const accepted = digestValue(reply.acceptedDigest) ? reply.acceptedDigest : null
+            return reply.stateKey === localSnap.stateKey || accepted === localSnap.digest ? reply : null
+          }
           let pushReply
-          try {
-            pushReply = await sendPacket(target, act, isCurrent, localSnap, base, remoteChunked)
-          } catch (err) {
-            if (!isCurrent()) return
-            if (err?.statusCode === 409 && base) {
-              pushReply = await sendPacket(target, act, isCurrent, localSnap, null, remoteChunked)
-            } else throw err
+          let nextBase = base
+          while (true) {
+            try {
+              pushReply = await sendPacket(target, act, isCurrent, localSnap, nextBase, remoteChunked)
+              break
+            } catch (err) {
+              if (!isCurrent()) return
+              if (err?.statusCode !== 409) throw err
+              pushReply = await confirmRemote()
+              if (!isCurrent()) return
+              if (pushReply) break
+              if (!nextBase) throw err
+              nextBase = null
+            }
           }
           if (!isCurrent()) return
           rememberBaseline(localSnap)
@@ -581,6 +594,8 @@ export function createPeers({
     const p = store.value.peer
     return {
       enabled: Boolean(store.value.enabled || activeInvite || server),
+      syncIntervalMs,
+      notifyDebounceMs: NOTIFY_DEBOUNCE_MS,
       deviceName: localName,
       peers: p && p.phase === 'approved'
         ? [{ id: p.id, name: p.name, online: peerOnline, lastSyncAt: peerLastSyncAt, lastError: peerLastError }]

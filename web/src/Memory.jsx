@@ -4,11 +4,13 @@ import { diffLines } from 'diff'
 import { useHub, useLoad, api, time, sourceName, Empty, Loading, ErrorBox, Badge } from './shared.jsx'
 import { Locations } from './Locations.jsx'
 
-export const statuses = { active: '已确认', candidate: '待审核', superseded: '已替代', forgotten: '已遗忘' }
+export const statuses = { active: '已生效', candidate: '待审核', superseded: '已替代', forgotten: '已遗忘' }
 export const categories = { personal: '个人偏好', project: '项目决策', workflow: '已验证工作流', failure: '失败经验', task: '当前任务' }
 export const actions = { move: '调整归属', category: '修改分类', create: '新建', edit: '编辑', approve: '审核通过', reject: '拒绝', supersede: '替代', revert: '回滚', forget: '遗忘', restore: '恢复', merge: '合并', sync_import: '同步导入' }
 const decisions = { keep_a: '保留 A 替代 B', keep_b: '保留 B 替代 A', merge: '合并新结论', dismiss: '忽略' }
 const origins = { manual: '手动录入', heuristic: '离线提炼', llm: '模型提炼', imported: '导入', demo: '示例' }
+const authorLabel = author => author === 'memory-hub:auto' ? '自动记住' : author
+const isAutoDecision = memory => Boolean(memory?.revisions?.some(r => r.rev_no === 1 && r.author_agent === 'memory-hub:auto'))
 const pageSize = 12
 const memoryPath = id => `/memories/${encodeURIComponent(id)}`
 const getSource = m => m.source || m.source_session_id?.split(':')[0]
@@ -171,7 +173,7 @@ export function Revisions({ memory, onRevert }) {
         <strong>v{r.rev_no} · {actions[r.action] || r.action}</strong><Status value={r.status}/>
         {r.id === memory.current_rev_id ? <Badge tone="blue">当前版本</Badge> : <button className="btn" onClick={() => onRevert(r)}><RotateCcw size={14}/>回滚至 v{r.rev_no}</button>}
       </div>
-      <div className="small muted">{[time(r.created_at), r.author_agent, r.device_name].filter(Boolean).join(' · ')}</div>
+      <div className="small muted">{[time(r.created_at), authorLabel(r.author_agent), r.device_name].filter(Boolean).join(' · ')}</div>
       <div>{[categories[r.metadata?.category], r.reason?.replace(/\n\[project-move:.*\]$/,'')].filter(Boolean).join(' · ')}</div>
       <details><summary className="cursor-pointer">{r.title}</summary><div className="mt-2 whitespace-pre-wrap">{r.content}</div></details>
     </article>)}
@@ -271,18 +273,18 @@ export function availableActions(status) {
     : status === 'active' ? ['edit', 'supersede', 'forget'] : status === 'forgotten' ? ['restore'] : ['forget']
 }
 
-export function MemoryDrawer({ id, seed }) {
-  return <Drawer key={id || 'new'} id={id} seed={seed || {}}/>
+export function MemoryDrawer({ id, seed, initialAction = '' }) {
+  return <Drawer key={(id || 'new') + ':' + initialAction} id={id} seed={seed || {}} initialAction={initialAction}/>
 }
 
-function Drawer({ id: initialId, seed }) {
+function Drawer({ id: initialId, seed, initialAction = '' }) {
   const [id, setId] = useState(initialId)
   const { projects, open, close, refresh, toast } = useHub()
   const [memory, setMemory] = useState(null)
   const [error, setError] = useState(null)
   const [reload, setReload] = useState(0)
   const [history, setHistory] = useState(false)
-  const [action, setAction] = useState(id ? '' : 'create')
+  const [action, setAction] = useState(id ? initialAction : 'create')
   const [revision, setRevision] = useState(null)
   useEffect(() => {
     if (!id) return
@@ -323,7 +325,7 @@ function Drawer({ id: initialId, seed }) {
     <div className="drawer-body stack min-w-0 [overflow-wrap:anywhere] [&_.field]:min-w-0 [&_input]:min-w-0 [&_textarea]:min-w-0 [&_select]:min-w-0 [&_input]:max-w-full [&_textarea]:max-w-full [&_select]:max-w-full" key={action || (history ? 'history' : 'detail')}>
       {error ? <ErrorBox error={error} retry={retry}/> : id && !memory ? <Loading/> : action ?
         <MemoryForm memory={memory || seed} {...{ action, revision, cancel, saved }}/> : <>
-          <div className="row"><Status value={status}/><Badge tone="blue">{categories[memory.category]}</Badge><span className="small muted">v{memory.rev_count}</span></div>
+          <div className="row"><Status value={status}/>{isAutoDecision(memory) && <Badge tone="blue">自动记住</Badge>}<Badge tone="blue">{categories[memory.category]}</Badge><span className="small muted">v{memory.rev_count}</span></div>
           <h3 className="title">{memory.title}</h3>
           <div className="tabs"><button className={!history ? 'active' : ''} onClick={() => setHistory(false)}>详情</button><button className={history ? 'active' : ''} onClick={() => setHistory(true)}>历史与 Diff</button></div>
           {history ? <Revisions memory={memory} onRevert={r => { setRevision(r); setAction('revert') }}/> : <>

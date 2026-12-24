@@ -8,7 +8,8 @@ import { optionalPaths, optionalSources, readOptional } from './optional.js';
 import { readEditor } from './editors.js';
 import { readTranscript } from './transcripts.js';
 
-export function sourcePaths({ platform = process.platform, home = os.homedir(), appData, env = process.env, includeOptional = false } = {}) {
+export function sourcePaths({ platform = process.platform, home = os.homedir(), appData,
+  env = home === os.homedir() ? process.env : {}, includeOptional = false } = {}) {
   const { join } = platform === 'win32' ? win32 : posix;
   const roaming = appData || (platform === 'win32' ? env.APPDATA || join(home, 'AppData', 'Roaming')
     : platform === 'darwin' ? join(home, 'Library', 'Application Support')
@@ -16,7 +17,7 @@ export function sourcePaths({ platform = process.platform, home = os.homedir(), 
   return {
     alma: join(roaming, 'alma', 'chat_threads.db'),
     'alma-md': join(home, '.config', 'alma'),
-    codex: join(home, '.codex', 'sessions'),
+    codex: join(env.CODEX_HOME || join(home, '.codex'), 'sessions'),
     orca: join(roaming, 'orca', 'agent-session-domain.db'),
     'gemini-antigravity': join(home, '.gemini', 'antigravity', 'conversation_summaries.db'),
     'gemini-cli': join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db'),

@@ -9,6 +9,7 @@ import {
 } from './shared.jsx'
 
 import { McpSetup, ModelSettings } from './ModelSettings.jsx'
+import { AgentAccess } from './AgentAccess.jsx'
 import GatewayStatus from './GatewayStatus.jsx'
 import { Continuity } from './Continuity.jsx'
 import './modules.css'
@@ -20,11 +21,11 @@ const types = [
   ['project', '项目'],
 ]
 
-export function SearchDialog() {
+export function SearchDialog({ initialType = 'all', initialSource = '' }) {
   const { projects = [], sources = [], open, go, close, refresh, version } = useHub()
   const [query, setQuery] = useState('')
-  const [type, setType] = useState('all')
-  const [source, setSource] = useState('')
+  const [type, setType] = useState(initialType)
+  const [source, setSource] = useState(initialSource)
   const [projectId, setProjectId] = useState('')
   const [cursor, setCursor] = useState(0)
   const listRef = useRef()
@@ -85,7 +86,7 @@ export function SearchDialog() {
           data-focus
           type="search"
           aria-label="全局搜索记忆、会话、项目"
-          placeholder="搜索记忆、历史会话和项目"
+          placeholder={type === 'message' ? '输入聊天记录里的关键词' : '搜索记忆、历史会话和项目'}
           value={query}
           onChange={e => setQuery(e.target.value)}
         />
@@ -95,7 +96,7 @@ export function SearchDialog() {
       <div className="px-4 py-2.5 border-b border-[var(--line)] flex flex-wrap items-center gap-2 bg-[var(--soft)]">
         <div className="row gap-1">
           {types.map(([key, label]) => (
-            <button key={key} type="button" className={`btn sm ${type === key ? 'primary' : 'ghost'}`} onClick={() => setType(key)}>{label}</button>
+            <button key={key} type="button" aria-pressed={type === key} className={`btn sm ${type === key ? 'primary' : 'ghost'}`} onClick={() => setType(key)}>{label}</button>
           ))}
         </div>
         <select aria-label="来源过滤" className="text-[12px] py-1" value={source} onChange={e => setSource(e.target.value)}>
@@ -109,7 +110,9 @@ export function SearchDialog() {
       </div>
 
       <div ref={listRef} className="palette-list">
-        {!trimmed ? (
+        {!trimmed && type === 'message' ? (
+          <p className="p-3 small muted">选中搜索结果可定位到原文，点消息旁的「存为记忆」保留结论。</p>
+        ) : !trimmed ? (
           <div className="stack p-2">
             <div className="small muted px-2">快速直达</div>
             <div className="grid gap-1 sm:grid-cols-2">
@@ -205,7 +208,7 @@ function SettingGroup({ title, icon: Icon, children }) {
   </section>
 }
 
-const sections = { devices: '设备与采集', transfer: '手动同步', mcp: 'MCP 接入', gateway: '模型与订阅' }
+const sections = { devices: '自动同步', agents: 'Agent 接入', transfer: '手动同步', mcp: 'MCP 接入', gateway: '模型与订阅' }
 
 export function Settings() {
   const { params, go, settings = {}, tools = [], logs = [], call_count, refresh, toast } = useHub()
@@ -440,8 +443,10 @@ export function Settings() {
             onClick={()=>{ go('settings',{section:key}); window.scrollTo(0,0) }}>{name}</button>)}
       </nav>
       <div hidden={section !== 'devices'}><Continuity/></div>
+      {section === 'agents' && <AgentAccess key={params.project}/>}
       <div hidden={section !== 'transfer'}>
-      <SettingGroup title="本地 Sync Bundle" icon={ShieldCheck}>
+      <p className="small muted py-3">适合两台电脑无法同时在线时使用。日常导入和已配对设备的更新可在 <button className="settings-link" onClick={()=>go('settings',{section:'devices'})}>自动同步设置</button> 中管理。</p>
+      <SettingGroup title="本地同步包" icon={ShieldCheck}>
           <p className="small muted">将项目映射、记忆、版本、冲突和来源摘录保存为 JSON。导入前可预览变化，原始会话只保留在本机。</p>
           <div className="row">
             <button className="btn" disabled={exporting} onClick={exportBundle}><Download size={15} />{exporting ? '导出中…' : '导出 Bundle JSON'}</button>

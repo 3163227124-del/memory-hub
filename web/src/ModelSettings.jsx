@@ -59,7 +59,7 @@ export function ModelSettings({ gatewayDirty }) {
         {current.lastAt && time(current.lastAt) + ' · '}{current.lastResult}
         {current.used >= current.dailyLimit && ' 今日次数已用完，明天继续。'}
       </div>}
-      <p className="small muted">自动采集的会话空闲 {collection.data.idleMinutes} 分钟后，在离线提炼之外生成带出处的待审摘要。</p>
+      <p className="small muted">自动导入的会话空闲 {collection.data.idleMinutes} 分钟后，在离线提炼之外生成带出处的待审摘要。每日次数只限制模型摘要。</p>
       <div className="row">
         <select aria-label="摘要模型来源" disabled={!!busy} value={provider} onChange={event=>change({provider:event.target.value})}>
           <option value="off">仅本地整理</option>
@@ -78,7 +78,7 @@ export function ModelSettings({ gatewayDirty }) {
       </div>}
       {gateway && <p className="small">{ready ? settings.gateway + ' · ' + settings.model : '请先在下方保存网关地址和模型。'}</p>}
       {provider !== 'off' && !collection.data.enabled && <button className="settings-link self-start" onClick={()=>go('settings',{section:'devices'})}>
-        自动采集未启用，前往选择来源
+        自动导入未开启，前往选择来源
       </button>}
       {provider !== 'off' && <p className="small muted">
         启用后会将所选来源中待整理的新增消息发送给该模型，每批最多 24 段、8,000 字符。文本经过脱敏，仍可能含私人内容。调用会消耗额度，失败重试计入每日次数。
@@ -139,12 +139,13 @@ export function McpSetup() {
   }
   return <div className="stack">
     <div className="row">
-      <strong>默认召回 {stats.active} 条已确认记忆</strong>
+      <strong>可检索 {stats.active} 条已生效记忆</strong>
       {stats.candidates > 0 && <button className="settings-link" onClick={()=>go('memories',{status:'candidate'})}>
         审核 {stats.candidates} 条候选
       </button>}
     </div>
-    <p className="small muted">每台电脑上的客户端分别接入本机库。将片段合并到对应配置，重载客户端，再让它调用 memory_list 验证。工具可读写记忆。</p>
+    <p className="small muted">将配置合入客户端设置并重载一次。客户端可通过 MCP 读写记忆，调用时机由客户端决定。</p>
+    <button className="settings-link self-start" onClick={()=>go('settings',{section:'agents'})}>设置新对话自动读取</button>
     <div className="row">
       <select aria-label="MCP 客户端" value={client} onChange={event=>setClient(event.target.value)}>
         {Object.entries(targets).map(([key,[name]])=><option value={key} key={key}>{name}</option>)}

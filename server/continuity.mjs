@@ -5,10 +5,12 @@ import { allSources, directorySources, now, transaction } from './db.js'
 import { sourcePaths } from './adapters/index.js'
 import { syncSources } from './import.mjs'
 import { extractSessionMessages } from './extract.js'
+import { captureDecisions } from './agents/decisions.mjs'
 import { check, hash } from './util.js'
 import { redact } from './redact.js'
 
 const SETTINGS_KEY = 'continuity'
+const REMEMBERED_KEY = 'continuity:remembered'
 const PENDING_PREFIX = 'continuity:pending:'
 const DEFAULT_IDLE_MINUTES = 15
 const INLINE_PENDING_LIMIT = 200
@@ -23,13 +25,14 @@ const MATCH_FILES = {
   'alma-md': name => name === 'MEMORY.md' || name === 'USER.md',
   codex: name => /^rollout-[\w.-]+\.jsonl$/i.test(name),
   'claude-code': name => /^[\w-]+\.jsonl$/i.test(name) && !/^agent-/i.test(name),
-  'gemini-native': name => /^session-[\w.-]+\.jsonl?$/i.test(name),
+  'gemini-native': name => name === '.project_root' || /^session-[\w.-]+\.jsonl?$/i.test(name),
   pi: name => /^[\w-]+\.jsonl$/i.test(name) && !/^agent-/i.test(name),
 }
 
 function defaultState() {
   return {
     enabled: false,
+    autoRemember: false,
     sources: [],
     idleMinutes: DEFAULT_IDLE_MINUTES,
     lastScanAt: null,
@@ -60,6 +63,7 @@ function loadState(db) {
       : []
     return {
       enabled: parsed.enabled === true && validSources.length > 0,
+      autoRemember: parsed.autoRemember === true,
       sources: validSources,
       idleMinutes,
       lastScanAt: typeof parsed.lastScanAt === 'string' ? parsed.lastScanAt : null,
@@ -178,16 +182,17 @@ async function sourceFingerprint(source, targetPath) {
 
 function validateConfig(body) {
   check(body && typeof body === 'object' && !Array.isArray(body), '采集配置无效')
-  const allowed = ['enabled', 'sources', 'idleMinutes']
+  const allowed = ['enabled', 'sources', 'idleMinutes', 'autoRemember']
   check(Object.keys(body).every(k => allowed.includes(k)), '采集配置包含未知字段')
   check(typeof body.enabled === 'boolean', '请指定自动采集开关')
+  check(body.autoRemember === undefined || typeof body.autoRemember === 'boolean', '请指定是否自动记住项目决定')
   check(Array.isArray(body.sources), '来源列表格式无效')
   const selected = [...new Set(body.sources)]
   check(selected.every(s => typeof s === 'string' && allSources.includes(s)), '包含未知来源')
   check(!body.enabled || selected.length > 0, '启用自动采集前请至少选择一个来源')
   const idleMinutes = body.idleMinutes === undefined ? DEFAULT_IDLE_MINUTES : body.idleMinutes
   check(Number.isSafeInteger(idleMinutes) && idleMinutes >= 1 && idleMinutes <= 1440, '空闲分钟数须为 1 至 1440 的整数')
-  return { enabled: body.enabled, sources: selected, idleMinutes }
+  return { enabled: body.enabled, sources: selected, idleMinutes, autoRemember:body.autoRemember }
 }
 
 export function createContinuity({
@@ -203,15 +208,28 @@ export function createContinuity({
   let state = loadState(db)
   let running = false
   let lastError = null
+  let lastCheckedAt = null
+  let codexFiles = new Map()
   let stopped = false
   let started = false
   let pollTimer = null
   let debounceTimer = null
   let activeWork = null
+  let refreshWork = null
   const pendingChangedSources = new Set()
   const watchers = new Map()
 
   const isoNow = () => new Date(clock()).toISOString()
+  const readRemembered = db.prepare('SELECT value_json FROM sync_settings WHERE key=?')
+  const addRemembered = db.prepare(`INSERT INTO sync_settings(key,value_json,updated_at) VALUES(?,?,?)
+    ON CONFLICT(key) DO UPDATE SET value_json=value_json+excluded.value_json,updated_at=excluded.updated_at`)
+
+  function remember(sessionId, messageIds) {
+    const capturedIds = new Set()
+    const added = captureDecisions(db, { sessionId, messageIds, service, capturedIds })
+    if (added) addRemembered.run(REMEMBERED_KEY, String(added), isoNow())
+    return { added, capturedIds }
+  }
 
   function sessionSource(sessionId) {
     const row = db.prepare('SELECT source FROM sessions WHERE id=?').get(sessionId)
@@ -220,13 +238,18 @@ export function createContinuity({
     return sep > 0 ? sessionId.slice(0, sep) : null
   }
 
-  function countPending() {
+  function pendingStatus() {
     const allowedSources = new Set(state.sources)
-    let n = 0
+    let pendingSessions = 0
+    let earliest = Infinity
     for (const [sessionId, cursor] of Object.entries(state.cursors)) {
-      if (hasPending(cursor) && allowedSources.has(sessionSource(sessionId))) n++
+      if (!hasPending(cursor) || !allowedSources.has(sessionSource(sessionId))) continue
+      pendingSessions++
+      const changed = Date.parse(cursor.changedAt)
+      if (Number.isFinite(changed)) earliest = Math.min(earliest, changed + state.idleMinutes * 60_000)
     }
-    return n
+    const nextOrganizeAt = state.enabled && Number.isFinite(earliest) ? new Date(earliest).toISOString() : null
+    return { pendingSessions, nextOrganizeAt }
   }
 
   function readOverflowIds(sessionId) {
@@ -251,12 +274,17 @@ export function createContinuity({
   function status() {
     return {
       enabled: Boolean(state.enabled),
+      autoRemember: state.autoRemember,
+      rememberedDecisions: Number(readRemembered.get(REMEMBERED_KEY)?.value_json ?? 0),
       sources: [...state.sources],
       idleMinutes: state.idleMinutes,
       lastScanAt: state.lastScanAt,
       lastChangeAt: state.lastChangeAt,
       lastOrganizedAt: state.lastOrganizedAt,
-      pendingSessions: countPending(),
+      ...pendingStatus(),
+      pollMs,
+      debounceMs,
+      lastCheckedAt,
       running,
       lastError,
       addedCandidates: state.addedCandidates,
@@ -301,9 +329,9 @@ export function createContinuity({
   function scheduleDebouncedScan() {
     if (stopped || !state.enabled || debounceTimer) return
     debounceTimer = setTimeout(() => {
-      debounceTimer = null
       if (stopped || !state.enabled) return
       void enqueue(() => {
+        debounceTimer = null
         if (stopped || !state.enabled) return
         const targets = [...pendingChangedSources]
         pendingChangedSources.clear()
@@ -327,8 +355,10 @@ export function createContinuity({
         running = false
       }
     }
-    const next = (activeWork ? activeWork.catch(() => {}) : Promise.resolve()).then(run)
-    activeWork = next.finally(() => { if (activeWork === next) activeWork = null })
+    const next = (activeWork || Promise.resolve()).then(run)
+    const clear = () => { if (activeWork === settled) activeWork = null }
+    const settled = next.then(clear, clear)
+    activeWork = settled
     return next
   }
 
@@ -346,6 +376,20 @@ export function createContinuity({
         }
       }
     }
+  }
+
+  async function ingest(selected, onSessionChange, force = false, onNewMessages) {
+    // Only keep metadata from successful runs in this process. A manual scan
+    // or the first change after restart reads every file to rebuild the cache.
+    const codexCache = selected.includes('codex')
+      ? { previous: force ? new Map() : codexFiles, next: new Map() }
+      : undefined
+    const runs = await syncSources(db, { paths, selected, extractMarkdown: false, onSessionChange, codexCache, onNewMessages })
+    if (codexCache) {
+      const run = runs.find(item => item.source === 'codex')
+      codexFiles = run.status === 'healthy' ? codexCache.next : new Map()
+    }
+    return runs
   }
 
   async function performScan({ selected = state.sources, force = false } = {}) {
@@ -400,10 +444,10 @@ export function createContinuity({
           pendingMessageIds: [],
         }
       }
-      const runs = await syncSources(db, { paths, selected: [source], extractMarkdown: false, onSessionChange: onBaselineChange })
+      const runs = await ingest([source], onBaselineChange, true)
       const run = runs[0]
       if (baselineIngested > 0) state.revision++
-      if (run?.status === 'error') {
+      if (run?.status === 'error' || run?.retryImport) {
         scanError = scanError || '来源基线建立失败，将在下次周期重试'
         saveState(db, state)
         continue
@@ -423,18 +467,26 @@ export function createContinuity({
       if (force || state.fileMarks[source] !== fp) dirty.push(source)
     }
     if (dirty.length) {
+      let remembered = 0
       const onSessionChange = (_source, change) => {
+        remembered += change.captured?.added ?? 0
         const prev = state.cursors[change.id]
         const existingIds = overflowWrites.get(change.id) ?? getPendingIds(change.id, prev)
-        const mergedIds = [...new Set([...existingIds, ...(change.new_message_ids || [])])]
+        const remaining = change.new_message_ids.filter(id => !change.captured?.capturedIds.has(id))
+        const mergedIds = [...new Set([...existingIds, ...remaining])]
+        if (change.new_message_ids.length) {
+          state.lastChangeAt = isoNow()
+          sessionChanges++
+        }
         if (mergedIds.length > 0) {
+          const changedAt = change.new_message_ids?.length ? isoNow() : prev.changedAt
           if (mergedIds.length > INLINE_PENDING_LIMIT) {
             overflowWrites.set(change.id, mergedIds)
             overflowDeletes.delete(change.id)
             state.cursors[change.id] = {
               contentHash: change.content_hash,
               organizedHash: prev?.organizedHash ?? null,
-              changedAt: scanTime,
+              changedAt,
               pendingMessageIds: [],
               pendingOverflow: true,
               pendingCount: mergedIds.length,
@@ -445,11 +497,10 @@ export function createContinuity({
             state.cursors[change.id] = {
               contentHash: change.content_hash,
               organizedHash: prev?.organizedHash ?? null,
-              changedAt: scanTime,
+              changedAt,
               pendingMessageIds: mergedIds,
             }
           }
-          sessionChanges++
         } else {
           state.cursors[change.id] = {
             contentHash: change.content_hash,
@@ -460,23 +511,24 @@ export function createContinuity({
         }
       }
 
-      const runs = await syncSources(db, { paths, selected: dirty, extractMarkdown: false, onSessionChange })
+      const runs = await ingest(dirty, onSessionChange, force, state.autoRemember ? remember : undefined)
       for (const source of dirty) {
         const run = runs.find(r => r.source === source)
-        if (run?.status === 'error' && nextMarks[source] !== 'unsafe') {
+        if ((run?.status === 'error' || run?.retryImport) && nextMarks[source] !== 'unsafe') {
           scanError = scanError || '部分来源扫描失败，将在下次周期重试'
           continue
         }
         state.fileMarks[source] = nextMarks[source]
       }
       state.lastScanAt = scanTime
-      if (sessionChanges > 0) {
-        state.lastChangeAt = scanTime
-        state.revision++
-      }
+      if (runs.some(run => run.added || run.updated)) state.revision++
       saveState(db, state, { overflowWrites, overflowDeletes })
+      if (remembered > 0) {
+        try { onChange?.() } catch { /* Paired devices also poll for committed changes. */ }
+      }
     }
 
+    lastCheckedAt = isoNow()
     lastError = scanError ? redact(scanError) : null
     return { changed: sessionChanges, baselined: baselinedCount }
   }
@@ -556,7 +608,6 @@ export function createContinuity({
       try { onChange() } catch { /* ignore listener notification errors */ }
     }
     if (firstError) throw firstError
-    lastError = null
     return { added: totalAdded, processed }
   }
 
@@ -565,11 +616,33 @@ export function createContinuity({
     try {
       await enqueue(async () => {
         await performScan({ selected: state.sources, force: false })
-        performOrganize({ all: false })
+        const { pendingSessions, nextOrganizeAt } = pendingStatus()
+        if (pendingSessions && (!nextOrganizeAt || Date.parse(nextOrganizeAt) <= clock())) {
+          performOrganize({ all: false })
+        }
       })
     } catch {
       // Error already captured in lastError; retry next cycle.
     }
+  }
+
+  function refreshForAgent() {
+    if (!state.enabled || !state.autoRemember || stopped) return
+    if (refreshWork) return refreshWork
+    refreshWork = enqueue(async () => {
+      if (!state.enabled || !state.autoRemember || stopped) return
+      // A newly started tool can make its own transcript dirty before the one
+      // holding the decision. Check every authorized source, with known changes first.
+      const changed = [...pendingChangedSources]
+      pendingChangedSources.clear()
+      // Import notified files first so a slow directory scan in a different
+      // source cannot consume the entire session-start timeout.
+      if (changed.length) await performScan({selected:changed})
+      const changedError = changed.length && lastError
+      await performScan({selected:state.sources.filter(source => !changed.includes(source))})
+      if (changedError) lastError = changedError
+    }).finally(() => { refreshWork = null })
+    return refreshWork
   }
 
   function startTimers() {
@@ -588,7 +661,10 @@ export function createContinuity({
       pendingChangedSources.clear()
     }
     const result = await enqueue(async () => {
+      const resume = !state.enabled && next.enabled
+      if (!next.enabled || !next.sources.includes('codex')) codexFiles.clear()
       state.enabled = next.enabled
+      state.autoRemember = next.autoRemember ?? state.autoRemember
       state.sources = next.sources
       state.idleMinutes = next.idleMinutes
       lastError = null
@@ -603,7 +679,7 @@ export function createContinuity({
 
       saveState(db, state)
       const added = next.sources.filter(s => !state.baselinedSources.includes(s))
-      if (added.length) await performScan({ selected: added, force: false })
+      if (resume || added.length) await performScan({ selected: resume ? next.sources : added })
       return status()
     })
     if (state.enabled && started && !stopped) startTimers()
@@ -639,5 +715,5 @@ export function createContinuity({
     if (activeWork) await activeWork.catch(() => {})
   }
 
-  return { status, configure, run, start, stop }
+  return { status, configure, run, start, stop, refreshForAgent }
 }

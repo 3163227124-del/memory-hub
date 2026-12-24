@@ -11,7 +11,7 @@ if(!executablePath)throw new Error('请设置 CHROME_PATH 指向 Chrome 浏览�
 const ctx=await sandbox()
 let browser
 try {
-  ctx.app.use(express.static(resolve(import.meta.dirname,'../dist')))
+  ctx.app.use(express.static(process.env.UI_DIST ? resolve(process.env.UI_DIST) : resolve(import.meta.dirname,'../dist')))
   const {url,db,api}=ctx
   const {project,memory}=await seed(ctx)
   await api('/memories/'+memory.id,{action:'edit',content:'商品图输出宽度 1200px，背景透明',reason:'补充透明背景'})
@@ -60,7 +60,7 @@ try {
     await page.keyboard.press('Escape');await page.keyboard.press('Escape')
     await go('handoff')
     await page.getByLabel('选择项目').selectOption(project.id)
-    await page.getByRole('button',{name:'复制接续 Prompt'}).click()
+    await page.getByRole('button',{name:'复制接续说明'}).click()
     await page.waitForFunction(()=>window.__copied?.includes('商品图自动化'))
     const download=async btn=>{
       const [file]=await Promise.all([page.waitForEvent('download'),btn.click()])

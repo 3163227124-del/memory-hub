@@ -6,6 +6,7 @@ import { sanitize } from '../redact.js'
 import { createVersioning } from '../versioning.mjs'
 import type { Call } from './tools.ts'
 import { ensureCallLog } from './diagnostics.mjs'
+import { sharedContext } from '../agents/context.mjs'
 
 export { sanitize }
 
@@ -59,7 +60,7 @@ export function openStore() {
     const input = sanitize(args)
     const { id, project_id, limit = 20, offset = 0 } = input
     switch (name) {
-      case 'memory_list':
+      case 'memory_list': return input.cwd ? sharedContext(db, input.cwd).memories : recall(db, input, limit, offset)
       case 'memory_search': return recall(db, input, limit, offset)
       case 'memory_add': return versions.create({ ...input, author_agent: 'mcp', agent_tag: 'mcp' })
       case 'memory_update': return versions.edit(id, { ...input, author_agent: 'mcp' })

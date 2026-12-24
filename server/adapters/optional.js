@@ -4,16 +4,18 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, posix, resolve, win32 } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
+import { localPath } from '../projects.js';
+import { redact } from '../redact.js';
 import { bodyText, iso, privateSession, session } from './common.js';
 
 export const optionalSources = ['claude-code', 'opencode', 'gemini-native', 'pi'];
 
-export function optionalPaths({ home = homedir(), platform = process.platform } = {}) {
+export function optionalPaths({ home = homedir(), platform = process.platform, env = home === homedir() ? process.env : {} } = {}) {
   const paths = platform === 'win32' ? win32 : posix;
   return {
-    'claude-code': paths.join(home, '.claude', 'projects'),
+    'claude-code': paths.join(env.CLAUDE_CONFIG_DIR || paths.join(home, '.claude'), 'projects'),
     opencode: paths.join(home, '.local', 'share', 'opencode', 'opencode.db'),
-    'gemini-native': paths.join(home, '.gemini', 'tmp'),
+    'gemini-native': paths.join(env.GEMINI_CLI_HOME || home, '.gemini', 'tmp'),
     pi: paths.join(home, '.pi', 'agent', 'sessions'),
   };
 }
@@ -24,10 +26,7 @@ const privateFields = ['private', 'is_private', 'isPrivate'];
 const string = value => typeof value === 'string' ? value.trim() : '';
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
 
-function confidential(row) {
-  return privateSession(row) || privateFields.some(key => [true, 1, '1', 'true'].includes(row?.[key])) ||
-    row?.visibility === 'private';
-}
+const confidential = privateSession;
 
 function hidden(row) {
   return row?.hidden || row?.isHidden || row?.isMeta || row?.isSynthetic || row?.synthetic || row?.ignored ||
@@ -68,6 +67,19 @@ async function entries(dir, warn) {
   catch { warn('部分会话目录无法读取', true); return []; }
 }
 
+async function readProjectRoot(dir) {
+  const path = join(dir, '.project_root');
+  try {
+    const stat = await lstat(path);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size === 0 || stat.size > 4096) return null;
+    const value = (await readFile(path, 'utf8')).replace(/^\uFEFF/, '').trim();
+    if (!value || /[\r\n\0]/.test(value) || !localPath(value) || redact(value) !== value) return null;
+    return value;
+  } catch {
+    return null;
+  }
+}
+
 // Only one project directory, then (for Gemini only) chats/. Never recurse into subagents.
 async function* files(source, root, warn) {
   const gemini = source === 'gemini-native';
@@ -75,13 +87,16 @@ async function* files(source, root, warn) {
   for (const project of await entries(root, warn)) {
     if (!project.isDirectory() || sensitive.test(project.name)) continue;
     let dir = join(root, project.name);
+    let projectRoot = null;
     if (gemini) {
+      const base = dir;
       dir = join(dir, 'chats');
       try { if (!(await lstat(dir)).isDirectory()) continue; }
       catch (err) {
         if (err.code !== 'ENOENT') warn('部分会话目录无法读取', true);
         continue;
       }
+      projectRoot = await readProjectRoot(base);
     }
     const listing = await entries(dir, warn);
     // Gemini migrates session-x.json to session-x.jsonl. The old snapshot can contain deleted turns.
@@ -92,7 +107,7 @@ async function* files(source, root, warn) {
       const path = join(dir, file.name);
       try {
         const stat = await lstat(path);
-        if (stat.isFile() && stat.nlink === 1) yield path;
+        if (stat.isFile() && stat.nlink === 1) yield { path, projectRoot };
       } catch { warn('部分会话文件无法读取', true); }
     }
   }
@@ -152,7 +167,7 @@ async function transcript(source, path, warn) {
 }
 
 // Gemini ConversationRecord (.json) and append-only MessageRecord streams (.jsonl).
-async function gemini(path, warn) {
+async function gemini(path, warn, projectRoot = null) {
   let meta = {};
   const rows = new Map();
   if (/\.json$/i.test(path)) {
@@ -199,7 +214,7 @@ async function gemini(path, warn) {
     const value = role === 'user' ? m.displayContent ?? m.content : m.content;
     add(messages, role, prose(value, true), m.timestamp, m.id);
   }
-  if (messages.length) return session(path, meta.sessionId, null, string(meta.cwd), model, meta.startTime, meta.lastUpdated, messages);
+  if (messages.length) return session(path, meta.sessionId, null, string(meta.cwd) || projectRoot, model, meta.startTime, meta.lastUpdated, messages);
 }
 
 function* opencode(db, path, warn) {
@@ -255,9 +270,9 @@ export async function* readOptional(source, path, warn = () => {}) {
   } finally { db?.close(); }
 
   const seen = new Set();
-  for await (const file of files(source, path, warn)) {
+  for await (const { path: file, projectRoot } of files(source, path, warn)) {
     let item;
-    try { item = source === 'gemini-native' ? await gemini(file, warn) : await transcript(source, file, warn); }
+    try { item = source === 'gemini-native' ? await gemini(file, warn, projectRoot) : await transcript(source, file, warn); }
     catch { warn('部分会话文件无法读取或格式不兼容', true); continue; }
     if (!item || seen.has(item.external_id)) continue;
     seen.add(item.external_id);

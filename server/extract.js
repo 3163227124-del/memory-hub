@@ -7,8 +7,8 @@ const signals = [
   ['failure', /失败|踩坑|报错|根因|不可用|回滚|avoid\b|failed\b|workaround/i],
   ['workflow', /验证通过|测试通过|跑通|可复用|操作步骤|先.{1,60}再|workflow|verified\b/i],
   ['task', /待办|接下来|下一步|尚未完成|还需|TODO\b|next step/i],
-  ['personal', /我喜欢|我习惯|我偏好|我希望|一律|以后|默认|偏好|prefer\b|always\b/i],
-  ['project', /确定|采用|确认|决定|统一|改用|必须|禁止|使用|约定|decided|use\b/i]
+  ['personal', /我喜欢|我习惯|我偏好|我希望|个人偏好|\bI prefer\b/i],
+  ['project', /确定|采用|确认|决定|统一|改用|必须|禁止|使用|约定|一律|以后|默认|偏好|decided|use\b|prefer\b|always\b|by default\b/i]
 ]
 function stripInline(text) {
   return text.replace(/`([^`]*)`/g,'$1').replaceAll('`','').replaceAll('**','').replace(/\s+/g,' ').trim()
@@ -35,7 +35,7 @@ function hasUnclosed(s) {
   const pairs = [['（','）'],['(',')'],['「','」'],['“','”']]
   return pairs.some(([o,c])=>s.split(o).length>s.split(c).length)
 }
-function makeTitle(line,parent='') {
+export function makeTitle(line,parent='') {
   const clean = stripInline(line).replace(/[。；;，,：:、]+$/,'').trim()
   if (parent) {
     const shortParent = stripInline(parent).replace(/[（(][^）)]*[）)]/g,'').trim()
@@ -73,29 +73,38 @@ function* lines(content) {
     }
   }
 }
+export function normalizedDecision(text) {
+  return text.normalize('NFKC').replace(/\s/g,'').toLowerCase().replace(/[。;,.!?]+$/u,'')
+}
 function identity(project,text) {
-  return hash(JSON.stringify([project,text.normalize('NFKC').replace(/\s/g,'').toLowerCase()]))
+  return hash(JSON.stringify([project,normalizedDecision(text)]))
 }
 function existingSeen(db) {
   const seen = new Set()
   const seenInSession = new Set()
-  for (const row of db.prepare(`SELECT m.project_id,m.source_session_id,r.content
-    FROM memory_revisions r JOIN memories m ON r.memory_id=m.id
-    WHERE m.origin_flag IN ('heuristic','llm') AND r.rev_no=1`).iterate()) {
+  const capturedMessages = new Set()
+  // Editing, forgetting or replacing a decision must not let a later history
+  // import rediscover its old wording, including in a different client.
+  for (const row of db.prepare(`SELECT m.project_id,m.source_session_id,m.source_message_id,r.content,r.rev_no,r.author_agent
+    FROM memory_revisions r JOIN memories m ON r.memory_id=m.id`).iterate()) {
     seen.add(identity(row.project_id,row.content))
     if (row.source_session_id) seenInSession.add(identity(row.source_session_id,row.content))
+    if (row.author_agent === 'memory-hub:auto' && row.rev_no === 1 && row.source_message_id) {
+      capturedMessages.add(row.source_message_id)
+    }
   }
-  return { seen, seenInSession }
+  return { seen, seenInSession, capturedMessages }
 }
 function candidates(db,source) {
   const sql = `SELECT s.id session_id,s.project_id,s.source,m.id message_id,m.role,m.content
     FROM sessions s JOIN messages m ON m.session_id=s.id WHERE m.role IN ('assistant','user')
     AND (? IS NULL OR s.source=?) ORDER BY s.updated_at DESC,s.id,m.seq DESC`
   const found = []
-  const { seen, seenInSession } = existingSeen(db)
+  const { seen, seenInSession, capturedMessages } = existingSeen(db)
   let sessionId
   const selected = new Set()
   for (const row of db.prepare(sql).iterate(source,source)) {
+    if (capturedMessages.has(row.message_id)) continue
     if (sessionId !== row.session_id) {
       sessionId = row.session_id
       selected.clear()

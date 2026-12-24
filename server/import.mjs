@@ -9,7 +9,7 @@ import { assignProject } from './projects.js'
 import { redact, sanitize } from './redact.js'
 
 const syncing = new WeakSet()
-function putSession(db,source,raw,device) {
+function putSession(db,source,raw,device,onNewMessages) {
   const stats = { redactions: 0 }
   const clean = sanitize(raw,stats)
   const external = clean.external_id.includes('[REDACTED]') ? hash(raw.external_id).slice(0,32) : clean.external_id
@@ -46,12 +46,18 @@ function putSession(db,source,raw,device) {
       insert.run(mid,id,seq,m.role,m.content,m.timestamp ?? null,m.tool_summary ?? null,tokens)
     }
     db.prepare('UPDATE projects SET updated_at=? WHERE id=?').run(now(),project)
-    return { ...stats,id,content_hash:digest,kind:previous?'updated':'added',new_message_ids }
+    // Commit new decisions together with their source messages. Otherwise a failed
+    // capture would look like an unchanged transcript on the next scan.
+    const captured = new_message_ids.length && onNewMessages && !clean.delegated
+      ? onNewMessages(id,new_message_ids)
+      : null
+    return { ...stats,id,content_hash:digest,kind:previous?'updated':'added',new_message_ids,captured }
   })
 }
 
-async function syncOne(db,source,path,device,onSessionChange) {
+async function syncOne(db,source,path,device,onSessionChange,codexCache,onNewMessages) {
   const started = Date.now(), started_at = now(), warnings = new Set()
+  let retryImport = false
   let status = 'healthy', scanned = 0, added = 0, updated = 0, message_count = 0, redactions = 0, imported = 0
   const warn = (msg,partial = true) => {
     if (partial) status = 'partial'
@@ -66,10 +72,11 @@ async function syncOne(db,source,path,device,onSessionChange) {
       status = 'error'
       warnings.add('来源路径类型不安全，已跳过')
     } else {
-      for await (const item of readSource(source,path,warn)) {
+      const records = source === 'codex' && codexCache ? codex(path, warn, codexCache) : readSource(source,path,warn)
+      for await (const item of records) {
         scanned++
         try {
-          const result = putSession(db,source,item,device)
+          const result = putSession(db,source,item,device,onNewMessages)
           imported++
           added += Number(result.kind==='added')
           updated += Number(result.kind==='updated')
@@ -77,6 +84,7 @@ async function syncOne(db,source,path,device,onSessionChange) {
           message_count += item.messages.length
           redactions += result.redactions
         } catch {
+          retryImport = true
           warn('部分会话无法建立索引，已回滚对应会话')
         }
         if (scanned%5===0) await setImmediate()
@@ -89,19 +97,20 @@ async function syncOne(db,source,path,device,onSessionChange) {
   }
   const row = { source,status,scanned,added,updated,message_count,warnings:[...warnings],redactions,
     duration_ms:Date.now()-started,started_at,synced_at:now() }
+  if (retryImport) row.retryImport = true
   db.prepare(`INSERT INTO source_sync_runs(source,status,scanned,added,updated,message_count,warnings_json,redactions,
     duration_ms,started_at,synced_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(source,status,scanned,added,updated,message_count,
     JSON.stringify(row.warnings),redactions,row.duration_ms,started_at,row.synced_at)
   return row
 }
 
-export async function syncSources(db,{ paths=sourcePaths({includeOptional:true}), selected=sources, extractMarkdown=true, onSessionChange }={}) {
+export async function syncSources(db,{ paths=sourcePaths({includeOptional:true}), selected=sources, extractMarkdown=true, onSessionChange, codexCache, onNewMessages }={}) {
   check(!syncing.has(db),'同步正在进行',409)
   check(Array.isArray(selected) && selected.length && selected.every(s=>allSources.includes(s)),'未知来源')
   syncing.add(db)
   try {
     const runs = []
-    for (const source of new Set(selected)) runs.push(await syncOne(db,source,paths[source],redact(hostname()),onSessionChange))
+    for (const source of new Set(selected)) runs.push(await syncOne(db,source,paths[source],redact(hostname()),onSessionChange,codexCache,onNewMessages))
     if (extractMarkdown) {
       const markdown = runs.find(run=>run.source==='alma-md' && run.scanned>0)
       if (markdown) {

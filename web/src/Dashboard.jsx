@@ -17,10 +17,12 @@ function alertTarget(text) {
 }
 
 export function Coverage() {
-  const { sources = [], alerts = [], stats = {}, memories = [], go, open, syncing, refresh, toast } = useHub()
-  const tracked = sources.filter(hasRecords)
+  const { sources = [], alerts = [], stats = {}, memories = [], go, open, syncing, refresh, toast, extractHistory, extracting } = useHub()
+  const skipped = sources.filter(row => row.status === 'missing' && row.last_sync &&
+    !row.session_count && !row.active_count && !row.candidate_count)
+  const tracked = sources.filter(row => hasRecords(row) && !skipped.includes(row))
   const [pending, setPending] = useState('')
-  const busy = Boolean(pending || syncing)
+  const busy = Boolean(pending || syncing || extracting)
   const hasBody = (stats.messages ?? sources.reduce((n, s) => n + (s.message_count || 0), 0)) > 0
   const totals = useMemo(() => {
     const bySource = new Map(), statuses = new Map()
@@ -31,21 +33,18 @@ export function Coverage() {
     }
     return { bySource, statuses }
   }, [memories])
-  const otherAlerts = alerts.filter(text => !sources.some(s =>
-    text === `${s.source} 同步状态为 ${s.status}` || s.warnings?.some(w => text === `${s.source} · ${w}`)))
+  const matchesAlert = (text, source) => text === `${source.source} 同步状态为 ${source.status}` ||
+    source.warnings?.some(w => text === `${source.source} · ${w}`)
+  const relevantAlerts = alerts.filter(text => !skipped.some(s => matchesAlert(text, s)))
+  const otherAlerts = relevantAlerts.filter(text => !tracked.some(s => matchesAlert(text, s)))
 
-  async function run(action) {
+  async function retrySource(source) {
     if (busy) return
-    setPending(action)
+    setPending(source)
     try {
-      if (action === 'extract') {
-        const res = await api('/extract', 'POST', { mode: 'offline' })
-        toast(`离线提炼完成，新增 ${count(res.added)} 条候选记忆`)
-      } else {
-        const result = await api('/sync', 'POST', { source: action })
-        const status = result.sources?.find(s => s.source === action)?.status
-        toast(sourceName(action) + ' · ' + (statusMeta[status]?.[0] || '状态未知'), status === 'error' ? 'error' : 'ok')
-      }
+      const result = await api('/sync', 'POST', { source })
+      const status = result.sources?.find(s => s.source === source)?.status
+      toast(sourceName(source) + ' · ' + (statusMeta[status]?.[0] || '状态未知'), status === 'error' ? 'error' : 'ok')
       await refresh()
     } catch (error) {
       toast(error.message, 'error')
@@ -56,10 +55,10 @@ export function Coverage() {
 
   return <div className="mh-tools mh-coverage">
     <Heading title="数据来源">
-      <button className="btn" disabled={busy || !hasBody} onClick={() => run('extract')}><Sparkles />{pending === 'extract' ? '提炼中…' : '从已导入会话提炼候选记忆'}</button>
+      <button className="btn" disabled={busy || !hasBody} onClick={extractHistory}><Sparkles />{extracting ? '提炼中…' : '从已导入会话提炼候选记忆'}</button>
       <button className="btn primary" disabled={busy} onClick={() => open('import')}><RefreshCw />{syncing ? '导入中…' : '导入本机历史'}</button>
     </Heading>
-    <p className="small muted"><button className="settings-link" onClick={()=>go('settings')}>管理自动采集</button></p>
+    <p className="small muted"><button className="settings-link" onClick={()=>go('settings')}>管理自动导入</button></p>
     <div className="row mh-stats" role="status">
       <span>健康来源 {count(stats.healthy)} / {tracked.length || '—'}</span>
       <span>会话 {count(stats.sessions)}</span><span>消息 {count(stats.messages)}</span>
@@ -70,7 +69,7 @@ export function Coverage() {
       <div className="mh-source-grid mh-columns" aria-hidden="true">
         <span>来源</span><span>最近成功导入</span><span>会话</span><span>消息</span><span>记忆</span><span>诊断</span><span>操作</span>
       </div>
-      {!tracked.length && <Empty title="尚未导入会话" text="选择常用的编辑器或命令行工具，从本机历史开始。"/>}
+      {!tracked.length && <Empty title="尚未导入会话" text="使用所选工具产生本机记录后，就可以在这里查看。"/>}
       {sourceOrder.map(source => {
         const s = tracked.find(item => item.source === source)
         if (!s) return null
@@ -101,18 +100,22 @@ export function Coverage() {
           {s?.warnings?.map((warning, i) => <p key={i} className="mh-span mh-warning">{warning}</p>)}
           {['error', 'partial'].includes(s?.status) && <div className="row mh-span mh-warning">
             {!s.warnings?.length && <span>{label}，请检查本机来源目录和访问权限。</span>}
-            <button className="btn sm" disabled={busy} onClick={() => run(source)}>重试 {name}</button>
+            <button className="btn sm" disabled={busy} onClick={() => retrySource(source)}>重试 {name}</button>
           </div>}
         </article>
       })}
     </section>
+    {skipped.length > 0 && <details className="small muted">
+      <summary>已跳过 {skipped.length} 个未找到本机记录的来源</summary>
+      <p>{skipped.map(row => sourceName(row.source)).join('、')}</p>
+    </details>}
     <div className="row mh-stats">
       {Object.entries({ active: '正式', candidate: '待审', superseded: '已替代', forgotten: '已遗忘' }).map(([key, label]) =>
         <button key={key} className="btn ghost sm" onClick={() => go('memories', { status: key })}>{label} {num(totals.statuses.get(key))}</button>)}
     </div>
     <section className="mh-rules">
       <h2>诊断</h2>
-      <p className="small muted">共 {alerts.length} 条告警，来源告警列在对应行。</p>
+      <p className="small muted">共 {relevantAlerts.length} 条告警，来源告警列在对应行。</p>
       {otherAlerts.map((text, i) => {
         const target = alertTarget(text)
         return <div key={i} className="row mh-warning"><AlertTriangle size={16} /><span className="flex-1">{text}</span>

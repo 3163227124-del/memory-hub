@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { ArrowLeft, ArrowDown, ArrowUp, Check, Copy, FolderOpen, Plus, Trash2, History, FileText, Pencil, Search, X, CheckCheck, ArrowUpRight, BookOpen, SlidersHorizontal, Layers, ListChecks, UserRound, Workflow, TriangleAlert } from 'lucide-react'
 import { SourceIcon } from './Sources.jsx'
 import { SessionList } from './Projects.jsx'
+import { AutoImportButton, summarizeAgents, useAgents, useCollection } from './Continuity.jsx'
 import { api, cx, Empty, ErrorBox, Heading, Loading, num, optionalSources, sourceLabels, sourceOrder, time, useHub, useLoad } from './shared.jsx'
 import { actions, availableActions, categories, Evidence, MemoryForm, Revisions, Status, statuses } from './Memory.jsx'
 import './workbench.css'
@@ -69,10 +70,11 @@ function Inspector({ memory, project, source, back, backRef }) {
     <div ref={body} className="inspect-body stack" key={form?.action || tab}>
       {form ? <MemoryForm {...form} cancel={cancel} saved={() => {cancel(); refresh()}}/> : <>
         <div className="inspect-header">
-          <div className="inspect-summary row small muted"><Status value={memory.status}/><span>{categories[memory.category]}</span>
+          <div className="inspect-summary row small muted"><Status value={memory.status}/>{!!memory.auto_remembered && <span className="badge blue">自动记住</span>}<span>{categories[memory.category]}</span>
             <time title={memory.updated_at}>{time(memory.updated_at)}</time>
           </div>
           <h2>{memory.title}</h2>
+          {memory.status === 'candidate' && tab === '详情' && <p className="review-note">审核通过后，已接入的 Agent 可在新对话中读取这条记忆。</p>}
         </div>
         {tab === '版本' ? history.error ? <ErrorBox error={history.error} retry={history.retry}/> : !history.data ? <Loading/> :
           <Revisions memory={history.data} onRevert={r => edit('revert', r)}/> : <>
@@ -151,15 +153,24 @@ function Batch({ selected, clear }) {
 
 function FirstRun() {
   const { open, go, syncing } = useHub()
+  const { data, unavailable } = useCollection()
+  const agents = useAgents()
+  const agentSummary = summarizeAgents(agents)
+  const waiting = data?.enabled && !data.lastError && !unavailable
   return <section className="first-run">
     <img src="/tape.webp" width="864" height="648" alt=""/>
-    <h1>从一段会话开始</h1>
-    <p>在本机整理不同工具的会话，换台电脑也能接着做。</p>
+    <h1>{waiting ? '等待第一段会话' : '换个 Agent，接着做同一个项目'}</h1>
+    <p>{waiting ? '所选来源还没有可读取的会话。照常使用你的工具，有新记录时就会出现在这里。'
+      : <>开启自动导入，把本机对话集中到这里。<br/>接入 Agent 后，新对话就能读到项目记忆。</>}</p>
     <div className="row justify-center">
-      <button className="btn primary" disabled={syncing} onClick={() => open('import')}>{syncing ? '导入中…' : '导入本机历史'}</button>
-      <button className="btn" onClick={() => open('memory',{seed:{}})}><Plus/>新建记忆</button>
+      {waiting ? <button className="btn" onClick={()=>go('settings',{section:'devices'})}>管理导入来源</button> : <AutoImportButton/>}
+      <button className={cx('btn', waiting && 'primary')} onClick={() => go('settings',{section:'agents'})}>{agentSummary.configured > 0 ? '管理 Agent' : '接入 Agent'}</button>
     </div>
+    {agentSummary.label && <button type="button" className="first-agent-status" data-tone={agentSummary.tone}
+      onClick={() => go('settings',{section:'agents'})}><i aria-hidden="true"/>{agentSummary.label}</button>}
     <div className="first-links">
+      {!waiting && <button disabled={syncing} onClick={() => open('import')}>{syncing ? '导入中…' : '导入本机历史'}</button>}
+      <button onClick={() => open('memory',{seed:{}})}>新建记忆</button>
       <button onClick={()=>go('settings',{section:'devices'})}>配对已有设备<ArrowUpRight/></button>
       <button onClick={()=>go('backups')}>设置备份计划<ArrowUpRight/></button>
     </div>
@@ -167,11 +178,25 @@ function FirstRun() {
 }
 
 function Start({ filters, clear }) {
-  const { memories, sources, go } = useHub()
+  const { memories, sources, stats, go, open, syncing } = useHub()
   const source = sources.find(s => s.source === filters.source && s.session_count)
   const filtered = Object.values(filters).some(Boolean)
-  const title = source ? `${sourceLabels[source.source]} 有 ${num(source.session_count)} 个会话` : filtered ? '暂无匹配记忆' : '会话已就绪'
-  return <Empty title={title} text={filtered ? '当前条件下没有记忆。' : '可以从会话原文创建记忆，或在数据来源里离线提炼。'}>
+  if (!filtered && !stats?.sessions) return <Empty title="还没有记忆" text="可以直接新建记忆，也可以先从本机导入会话。">
+    <button className="btn" disabled={syncing} onClick={() => open('import')}>导入本机历史</button>
+  </Empty>
+  if (filters.status === 'candidate' && !stats?.candidates) {
+    const recent = memories.find(memory => memory.status === 'active')
+    return <Empty title="暂无待审核的记忆" text={recent && '到「Agent 接入」预览新对话能读取的记忆。'}>
+      <div className="row justify-center">
+        {recent && <button className="btn primary" onClick={() => go('settings', {
+          section:'agents', project:recent.project_id || ''
+        })}>接入 Agent</button>}
+        <button className="btn" onClick={clear}>查看全部记忆</button>
+      </div>
+    </Empty>
+  }
+  const title = source ? `${sourceLabels[source.source]} 有 ${num(source.session_count)} 个会话` : filtered ? '暂无匹配记忆' : '还没有保存记忆'
+  return <Empty title={title} text={filtered && !source ? '试试其他关键词或筛选条件。' : '打开会话，点消息旁的「存为记忆」，或到「数据来源」批量提炼。'}>
     <div className="row justify-center">
       {source && <button className="btn primary" onClick={() => go('projects',{source:source.source})}>查看此来源的会话</button>}
       {filtered && <button className="btn" onClick={clear}>清空筛选</button>}
@@ -186,17 +211,18 @@ function RowIcon({ memory }) {
 }
 
 export function Workbench({ sourceSlot, closeMenu }) {
-  const { page, params, projects, sources, memories, conflicts, go, open } = useHub()
+  const { page, params, projects, sources, stats, memories, conflicts, go, open, syncing, extracting, extractHistory } = useHub()
   const home = page === 'overview'
-  const saved = history.state?.board
+  const [boardHash] = useState(() => location.hash || '#overview')
+  const saved = history.state?.board?.hash === boardHash ? history.state.board : null
   const [filters, setFilters] = useState(() => saved?.filters || Object.fromEntries(Object.keys(blank).map(k => [k, params[k] || ''])))
   const [checked, check] = useState(new Set())
   const [id, select] = useState(saved?.id || params.id)
   const [ascending, sort] = useState(saved?.ascending || false)
   const [more, setMore] = useState(false)
-  const [view, setView] = useState(null)
-  const [sessionQuery, setSessionQuery] = useState('')
-  const [sessionSource, setSessionSource] = useState('')
+  const [view, setView] = useState(saved?.view)
+  const [sessionQuery, setSessionQuery] = useState(saved?.sessionQuery || '')
+  const [sessionSource, setSessionSource] = useState(saved?.sessionSource || '')
   const extraFilters = ['category', 'status', 'scope', 'project'].filter(k => filters[k]).length
   const [inspect, show] = useState(saved?.inspect ?? Boolean(params.id))
   const list = useRef(null), backRef = useRef(null), all = useRef(null)
@@ -211,29 +237,37 @@ export function Workbench({ sourceSlot, closeMenu }) {
   const current = results.find(m => m.id === id) || results[0]
   const eligible = results.filter(editable)
   const selected = eligible.filter(m => checked.has(m.id))
-  const linked = [...sourceOrder, 'manual'].filter(key => labels[key] &&
-    (counts.has(key) || sources.some(s => s.source === key && s.session_count)))
+  const sessionCounts = new Map(sources.map(s => [s.source, s.session_count]))
+  const linked = [...sourceOrder, 'manual'].filter(key => labels[key] && (counts.has(key) || sessionCounts.get(key)))
   const [expanded, setExpanded] = useState(false)
-  const visibleSources = [...linked].sort((a, b) => (counts.get(b) || 0) - (counts.get(a) || 0))
-    .filter((key, i) => expanded || i < 5 || key === filters.source)
   const activeFilters = Object.values(filters).some(Boolean)
   const pending = useMemo(() => filterRows(rows, { ...filters, status: 'candidate' }, names, labels, disputed).length,
     [rows, filters, names, labels, disputed])
-  const empty = !rows.length && !sources.some(s => s.session_count) && !activeFilters
-  const hasSessions = home && sources.some(s => s.session_count > 0)
+  const empty = !rows.length && !stats?.sessions && !activeFilters
+  const hasSessions = home && stats?.sessions > 0
   const browsing = hasSessions && (view === 'sessions' || (!view && !rows.length && !activeFilters))
+  const sessionMessages = sessionSource ? sources.find(s => s.source === sessionSource)?.message_count : stats?.messages
+  const canExtractHistory = browsing && sessionMessages > 0 && !sessionSource && !sessionQuery.trim()
+  const activeSource = browsing ? sessionSource : filters.source
+  const shortcutsForView = linked.filter(key => !browsing || sessionCounts.get(key))
+    .sort((a, b) => (counts.get(b) || 0) - (counts.get(a) || 0)
+      || (sessionCounts.get(b) || 0) - (sessionCounts.get(a) || 0))
+  const visibleSources = shortcutsForView.filter((key, i) => expanded || i < 5 || key === activeSource)
   useLayoutEffect(() => { if (list.current) list.current.scrollTop = saved?.scroll || 0 }, [empty])
   useEffect(() => {
     const node = list.current
     if (!node) return
     function remember() {
-      if (!node.isConnected) return
-      history.replaceState({...history.state, board:{filters, id:current?.id, ascending, inspect, scroll:node.scrollTop}}, '')
+      // A refresh can finish after navigation starts but before hashchange unmounts this list.
+      if (!node.isConnected || (location.hash || '#overview') !== boardHash) return
+      history.replaceState({...history.state, board:{
+        hash:boardHash, filters, id:current?.id, ascending, inspect, scroll:node.scrollTop, view, sessionSource, sessionQuery
+      }}, '')
     }
     remember()
     node.addEventListener('scrollend', remember)
     return () => node.removeEventListener('scrollend', remember)
-  }, [filters, current?.id, ascending, inspect, empty])
+  }, [boardHash, filters, current?.id, ascending, inspect, empty, view, sessionSource, sessionQuery])
   useEffect(() => {
     if (selected.length !== checked.size) check(new Set(selected.map(m => m.id)))
     if (all.current) all.current.indeterminate = selected.length > 0 && selected.length < eligible.length
@@ -242,6 +276,21 @@ export function Workbench({ sourceSlot, closeMenu }) {
     setFilters({...filters,...patch})
     show(false)
     if (list.current) list.current.scrollTop = 0
+  }
+  function browseSessions(source) {
+    setView('sessions')
+    check(new Set())
+    show(false)
+    if (source !== undefined) {
+      setSessionSource(source)
+      setSessionQuery('')
+    }
+  }
+  async function extractAndReview(event) {
+    const button = event.currentTarget
+    setView('sessions')
+    const added = await extractHistory()
+    if (added && button.isConnected && !document.querySelector('dialog[open]')) go('memories', {status:'candidate'})
   }
   function bind(key) {
     return {value:filters[key], onChange:e => {
@@ -271,19 +320,27 @@ export function Workbench({ sourceSlot, closeMenu }) {
     list.current.querySelector(`[data-row="${next}"]`).focus()
   }
   const shortcuts = sourceSlot && createPortal(<div className="source-links">
-    <div className="nav-group">{browsing ? '会话来源' : '记忆来源'}
+    <div className="nav-group">{browsing ? '会话来源' : home ? '按来源查看' : '记忆来源'}
       <button aria-label="添加来源" title="添加来源" onClick={()=>{closeMenu(); open('import')}}><Plus/></button>
     </div>
-    {visibleSources.filter(key=>!browsing || sources.some(s=>s.source===key && s.session_count)).map(key => <button key={key} aria-pressed={(browsing ? sessionSource : filters.source) === key}
-      title={labels[key]} onClick={() => {
-        if (browsing) setSessionSource(sessionSource === key ? '' : key)
-        else change({source:filters.source === key ? '' : key})
-        closeMenu()
-      }}>
-      <SourceIcon id={key}/><span>{labels[key]}</span><small>{num(browsing ? sources.find(s=>s.source===key)?.session_count : counts.get(key))}</small>
-    </button>)}
-    {linked.length > 5 && <button className="expand-sources" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-      {expanded ? '收起来源' : '全部来源 · ' + linked.length}
+    {visibleSources.map(key => {
+      const sessions = browsing || (hasSessions && !counts.has(key))
+      const total = sessions ? sessionCounts.get(key) : counts.get(key)
+      const next = activeSource === key ? '' : key
+      return <button key={key} aria-pressed={activeSource === key}
+        title={`${labels[key]} · ${num(counts.get(key))} 条记忆 · ${num(sessionCounts.get(key))} 个会话`}
+        onClick={() => {
+          if (browsing) setSessionSource(next)
+          else if (sessions) browseSessions(key)
+          else change({source:next})
+          closeMenu()
+        }}>
+        <SourceIcon id={key}/><span className="truncate">{labels[key]}</span>
+        <small>{num(total)} {sessions ? '会话' : '记忆'}</small>
+      </button>
+    })}
+    {shortcutsForView.length > 5 && <button className="expand-sources" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {expanded ? '收起来源' : '全部来源 · ' + shortcutsForView.length}
     </button>}
     {!linked.length && <button onClick={()=>{closeMenu(); open('import')}}><FolderOpen/><span>选择来源</span></button>}
   </div>, sourceSlot)
@@ -291,8 +348,8 @@ export function Workbench({ sourceSlot, closeMenu }) {
   const filterButton = <button className="more-filters" aria-label={more ? '收起筛选' : '更多筛选'} title={more ? '收起筛选' : '更多筛选'}
     aria-expanded={more} onClick={()=>setMore(!more)}><SlidersHorizontal/>筛选{extraFilters ? ' · '+extraFilters : ''}</button>
   const title = hasSessions ? <span className="feed-switch">
-    <button aria-pressed={!browsing} onClick={()=>setView('memories')}>最近记忆</button>
-    <button aria-pressed={browsing} onClick={()=>{ setView('sessions'); check(new Set()); show(false) }}>最近会话</button>
+    <button aria-pressed={!browsing} onClick={()=>setView('memories')}>最近记忆<small>{num(rows.length)}</small></button>
+    <button aria-pressed={browsing} onClick={()=>browseSessions()}>最近会话<small>{num(stats.sessions)}</small></button>
   </span> : home ? '最近记忆' : '记忆库'
   return <div className={cx('workbench', home ? 'home' : 'library', !browsing && inspect && current && 'inspecting',
     !current && 'without-memory', browsing && 'browsing')}>
@@ -300,9 +357,18 @@ export function Workbench({ sourceSlot, closeMenu }) {
     <section className="board-list">
       <div className="board-controls">
         <Heading title={title}>
-          {home && browsing && <button className="btn ghost" onClick={() => go('coverage')}>提炼记忆</button>}
+          {canExtractHistory &&
+            <button className="btn extract-link primary" disabled={syncing || extracting} onClick={extractAndReview}
+              title="在本机从全部已导入会话中提炼待审核记忆">{extracting ? '提炼中…' : '提炼全部历史'}</button>}
           <button className="btn new-memory" onClick={() => open('memory',{seed:{project_id:filters.project || null, scope:filters.scope || undefined, category:filters.category || undefined}})}><Plus/>新建记忆</button>
         </Heading>
+        {browsing && <div className="between small muted">
+          <span>{canExtractHistory && !rows.length ? '历史会话已可搜索。点「提炼全部历史」，在本机生成待审核记忆。'
+            : sessionMessages ? '打开会话，点「存为记忆」。生效后，已接入的 Agent 就能读取。' : '这些会话只有摘要，可手动新建记忆。'}</span>
+          {sessionMessages > 0 && <button className="row settings-link" onClick={()=>open('search',{initialType:'message',initialSource:sessionSource})}>
+            <Search size={14}/>搜索消息正文
+          </button>}
+        </div>}
         {!browsing && <div className={cx('filter-grid', more && 'filter-open')}>
           <label className="query"><Search/><input type="search" aria-label="搜索记忆" placeholder="搜索记忆" {...bind('q')}/></label>
           <select aria-label="来源" title={labels[filters.source] || '全部来源'} {...bind('source')}><option value="">全部来源</option>
@@ -323,9 +389,9 @@ export function Workbench({ sourceSlot, closeMenu }) {
         <SessionList key={sessionSource} source={sessionSource} setSourceFilter={setSessionSource} sessionQuery={sessionQuery} setSessionQuery={setSessionQuery}/>
       </div>}
       <div className="list-head">
-        <label><input type="checkbox" ref={all} aria-label="全选当前结果" title="仅可修改已确认和待审核记忆" disabled={!eligible.length} checked={!!eligible.length && selected.length === eligible.length} onChange={e => check(new Set(e.target.checked ? eligible.map(m => m.id) : []))}/></label>
+        <label><input type="checkbox" ref={all} aria-label="全选当前结果" title="仅可修改已生效和待审核记忆" disabled={!eligible.length} checked={!!eligible.length && selected.length === eligible.length} onChange={e => check(new Set(e.target.checked ? eligible.map(m => m.id) : []))}/></label>
         <span role="status">{num(results.length)} 条</span>
-        {home && pending > 0 && <button className="review" aria-pressed={filters.status==='candidate'} onClick={() => change({status:filters.status==='candidate'?'':'candidate'})}><CheckCheck/>待审核 {pending}</button>}
+        {home && pending > 0 && <button className="review" aria-pressed={filters.status==='candidate'} onClick={() => change({status:filters.status==='candidate'?'':'candidate'})}><CheckCheck/>{filters.status==='candidate' ? '退出审核' : `审核记忆 · ${num(pending)}`}</button>}
         {home && !!conflicts.length && <button onClick={() => go('conflicts')}>冲突 {conflicts.length}</button>}
         <button className="sort" onClick={() => sort(!ascending)}>更新时间{ascending ? <ArrowUp/> : <ArrowDown/>}</button>
       </div>

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle, Copy, Download, FolderCheck,
   FolderX, GitBranch, Layers, MapPin, MessageSquare, Monitor, Pencil, Play,
-  Plus, RefreshCw, Sparkles, Terminal, Wrench,
+  Plus, RefreshCw, Sparkles, Wrench,
 } from 'lucide-react'
 import {
   api, Badge, copy, download, DrawerHead, Empty, enc, ErrorBox, Heading,
@@ -580,7 +580,7 @@ function MemoryCards({ items = [], tone = 'indigo', emptyText }) {
   )
 }
 
-function ResumePackView({ projectId, embedded = false, onReady, retryRef }) {
+function ResumePackView({ projectId, embedded = false, preview = false, onReady, retryRef }) {
   const { open, toast, version, go } = useHub()
   const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 700px)').matches)
   useEffect(() => {
@@ -590,6 +590,7 @@ function ResumePackView({ projectId, embedded = false, onReady, retryRef }) {
     return () => media.removeEventListener('change', update)
   }, [])
   const [fallback, setFallback] = useState('')
+  useEffect(() => setFallback(''), [projectId])
   async function copyText(value) {
     try {
       await navigator.clipboard.writeText(value)
@@ -599,7 +600,7 @@ function ResumePackView({ projectId, embedded = false, onReady, retryRef }) {
       setFallback(value)
     }
   }
-  const [tab, setTab] = useState('structured')
+  const [tab, setTab] = useState(preview ? 'prompt' : 'structured')
   const packState = useLoad(projectId ? `/resume/${enc(projectId)}` : null, version)
   const pack = packState.data
   const ready = Boolean(pack)
@@ -619,15 +620,17 @@ function ResumePackView({ projectId, embedded = false, onReady, retryRef }) {
       {packState.error && <ErrorBox error={packState.error} retry={packState.retry} />}
       {packState.loading ? <Loading /> : !pack ? null : (
         <>
+          <p className="small muted">这里可导出包含会话摘录的完整说明。想让新对话直接读取已生效的记忆？ <button className="settings-link" onClick={() => go('settings',{section:'agents',project:projectId})}>接入 Agent</button></p>
           <section className="between mh-pack-toolbar">
             <div className="tabs" role="tablist" aria-label="接续包视图">
-              <button role="tab" aria-selected={tab === 'structured'} className={tab === 'structured' ? 'active' : ''} onClick={() => setTab('structured')}>结构化视图</button>
+              <button role="tab" aria-selected={tab === 'structured'} className={tab === 'structured' ? 'active' : ''} onClick={() => setTab('structured')}>项目概览</button>
+              <button role="tab" aria-selected={tab === 'prompt'} className={tab === 'prompt' ? 'active' : ''} onClick={() => setTab('prompt')}>接续说明</button>
               <button role="tab" aria-selected={tab === 'markdown'} className={tab === 'markdown' ? 'active' : ''} onClick={() => setTab('markdown')}>Markdown</button>
               <button role="tab" aria-selected={tab === 'json'} className={tab === 'json' ? 'active' : ''} onClick={() => setTab('json')}>JSON 载荷</button>
             </div>
             <div className="row">
               {embedded && <button className="btn" onClick={packState.retry}><RefreshCw size={14} />刷新</button>}
-              <button className="btn primary" onClick={() => copyText(promptText)}><Terminal size={15} />复制接续 Prompt</button>
+              <button className="btn" onClick={() => copyText(promptText)}><Copy size={15} />复制接续说明</button>
               <details key={String(compact)} open={!compact} className="mh-export">
                 <summary>更多导出</summary>
                 <div className="row">
@@ -749,6 +752,7 @@ function ResumePackView({ projectId, embedded = false, onReady, retryRef }) {
             </div>
           )}
 
+          {tab === 'prompt' && <pre className="code-block" aria-label="接续说明全文">{promptText}</pre>}
           {tab === 'markdown' && (
             <article className="stack">
               <div className="between">
@@ -800,13 +804,13 @@ export function Handoff({ recent = [] }) {
   return (
     <div className="mh-tools">
       <Heading title="接续中心">
-        <select aria-label="选择项目" className="w-full max-w-full min-w-0 sm:w-auto sm:max-w-[360px]" value={selectedId} onChange={e => go('handoff', { id: e.target.value })}>
+        <select aria-label="选择项目" className="flex-1 min-w-0 sm:flex-none sm:max-w-[360px]" value={selectedId} onChange={e => go('handoff', { ...params, id: e.target.value })}>
           <option value="" disabled>选择项目</option>
           {projects.map(p => <option key={p.id} value={p.id}>{p.id === 'inbox' ? '未归类 (Inbox)' : p.name} ({num(p.session_count)} 会话)</option>)}
         </select>
         <button className="btn" disabled={!selectedId || !packReady} onClick={() => retryRef.current?.()}><RefreshCw size={15} />刷新</button>
       </Heading>
-      {selectedId ? <ResumePackView key={selectedId} projectId={selectedId} onReady={setPackReady} retryRef={retryRef} /> : <Empty title="请选择要接续的项目" text="选择后可核对目标、下一步和本机文件，再复制接续说明。" />}
+      {selectedId ? <ResumePackView projectId={selectedId} preview={params.view === 'prompt'} onReady={setPackReady} retryRef={retryRef} /> : <Empty title="请选择要接续的项目" text="选择后可查看项目目标、下一步和本机文件。" />}
     </div>
   )
 }

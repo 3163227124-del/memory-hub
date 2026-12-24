@@ -29,7 +29,7 @@
   transition: transform .32s cubic-bezier(.2,.8,.2,1);
 }
 .tape:hover img { transform: translateY(-3px) rotate(-3deg); }
-.deck-info { min-width: 0; padding-block: 6px; }
+.deck-info { min-width: 0; padding-block: 3px; }
 .deck-meta, .deck-session, .deck-picker, .deck-actions, .deck-actions button, .dial-header, .dial-controls, .dial-bars {
   display: flex; align-items: center;
 }
@@ -44,18 +44,34 @@
 .deck-picker:focus-within { outline: 2px solid var(--orange); outline-offset: 1px; border-radius: 2px; }
 .deck-picker:hover svg, .deck-session:hover { color: #fff; }
 .deck-session { font-size: 13px; min-height: 22px; gap: 6px; max-width: 100%; text-align: left; }
-.deck-actions { gap: 10px; margin-top: 15px; }
+.deck-actions { gap: 8px; margin-top: 11px; }
+.deck-hint { margin-top: 7px; font-size: 12px; color: var(--deck-muted); line-height: 1.5; }
 .deck-actions button {
   gap: 7px; padding: 0 10px; border-radius: 8px; min-height: 32px;
   font-weight: 500; font-size: 13px; white-space: nowrap; justify-content: center;
 }
 .deck-actions button svg { width: 14px; height: 14px; }
 .deck-actions button:hover { background: #ffffff15; }
-.deck-actions .play {
+.deck-actions .agent-access {
   background: var(--orange); color: #171310; font-weight: 630; padding-inline: 14px;
-  box-shadow: inset 0 1px #ffffff42, 0 1px 2px #0003;
+  box-shadow: inset 0 1px #ffffff42, 0 1px 2px #0003; min-width: 127px;
 }
-.deck-actions .play:hover { background: #ff7739; }
+.deck-actions .agent-access:hover { background: #ff7739; }
+.deck-actions .resume-shortcut { border: 1px solid transparent; color: var(--deck-muted); padding-inline: 8px; }
+.deck-actions .resume-shortcut:hover { color: #fff; border-color: #ffffff28; }
+.deck-decision { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; font-size: 12.5px; min-height: 22px; }
+.deck-decision-label { flex: none; font-size: 11.5px; color: var(--deck-muted); }
+.deck-decision-title { min-width: 0; text-align: left; color: var(--deck-text); font-weight: 500; }
+.deck-decision-title:hover { text-decoration: underline; }
+.deck-decision-act { flex: none; font-size: 11.5px; color: var(--deck-muted); padding: 1px 4px; border-radius: 4px; }
+.deck-decision-act:hover { color: #fff; background: #ffffff18; }
+.deck-decision-act.danger:hover { color: #ffb4a9; background: #ff5b4a24; }
+.deck-status { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; margin-top: 7px; font-size: 12px; color: var(--deck-muted); text-align: left; line-height: 1.4; }
+.deck-status:hover { color: #fff; }
+.deck-status i { width: 6px; height: 6px; border-radius: 50%; flex: none; background: #9ca3af; }
+.deck-status[data-tone=green] i { background: #34d399; }
+.deck-status[data-tone=amber] i { background: #fbbf24; }
+.deck-status[data-tone=rose] i { background: #fb7185; }
 .project-dial { padding: 0 0 5px 15px; min-width: 0; }
 .dial-header { justify-content: space-between; font-size: 12px; margin-bottom: 10px; }
 .dial-count { letter-spacing: .03em; font: 14px var(--font-mono); }
@@ -96,15 +112,18 @@
   .board-main:has(.inspecting) .project-deck { display: none; }
 }
 @media (max-width:540px) {
+  .deck-mode { display: none; }
   .project-deck { grid-template-columns: 30% minmax(0,1fr); margin-top: 2px; padding: 14px 12px; border-radius: 14px; gap: 10px; }
   .deck-picker strong { font-size: 19px; }
   .deck-meta, .deck-meta time, .deck-session, .deck-actions button { font-size: 11.5px; }
   .deck-meta span::before { width: 6px; height: 6px; }
-  .deck-actions .play { padding-inline: 9px; }
+  .deck-actions .agent-access { padding-inline: 9px; min-width: 105px; }
   .deck-actions button { gap: 4px; padding-inline: 4px; }
+  .deck-hint { font-size: 11.5px; text-wrap: pretty; }
 }
 @media (max-width:374px) {
-  .deck-actions button:not(.play) { font-size: 0; width: 38px; }
+  .deck-actions .resume-shortcut svg { display: none; }
+  .project-deck { grid-template-columns: 24% minmax(0,1fr); }
   .deck-meta time { display: none; }
 }
 @media (max-height:585px) { .project-deck { display: none; } }

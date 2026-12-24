@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import express from 'express'
 import { chromium } from 'playwright-core'
@@ -11,7 +11,7 @@ import { createApp } from '../server/app.js'
 import { createVersioning } from '../server/versioning.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const dist = join(root, 'dist')
+const dist = process.env.UI_DIST ? resolve(process.env.UI_DIST) : join(root, 'dist')
 const shotsDir = process.env.UI_SHOTS_DIR || ''
 
 const chromeCandidates = [
@@ -718,7 +718,7 @@ async function main() {
     await page.locator('dialog.drawer').getByRole('button', { name: '审核通过' }).click()
     await page.locator('dialog.drawer input[name="reason"]').fill('确认通过审批')
     await page.locator('dialog.drawer').getByRole('button', { name: '确认审核通过' }).click()
-    await page.locator('dialog.drawer').getByText('已确认',{exact:true}).first().waitFor({ state: 'visible' })
+    await page.locator('dialog.drawer').getByText('已生效',{exact:true}).first().waitFor({ state: 'visible' })
     await page.locator('dialog.drawer').getByRole('button', { name: '编辑' }).click()
     await page.locator('dialog.drawer textarea[name="content"]').fill('更新后正式结论：审批并修改完成。')
     await page.locator('dialog.drawer input[name="reason"]').fill('联调修改')
@@ -731,7 +731,7 @@ async function main() {
     await page.locator('dialog.drawer').getByRole('button', { name: '恢复' }).click()
     await page.locator('dialog.drawer input[name="reason"]').fill('测试恢复')
     await page.locator('dialog.drawer').getByRole('button', { name: '确认恢复' }).click()
-    await page.locator('dialog.drawer').getByText('已确认',{exact:true}).first().waitFor({ state: 'visible' })
+    await page.locator('dialog.drawer').getByText('已生效',{exact:true}).first().waitFor({ state: 'visible' })
     await page.locator('dialog.drawer').getByText('v5').first().waitFor({ state: 'visible' })
     await page.keyboard.press('Escape')
     console.log('✓ Memory create (candidate) -> approve -> edit -> forget -> restore (v1 -> v5)')
@@ -783,7 +783,7 @@ async function main() {
     await page.goto(`${baseUrl}/#handoff?id=proj-hub`)
     await page.locator('.mh-file').filter({hasText:'guide.txt'}).getByText('本机可用',{exact:true}).waitFor()
     await page.locator('.mh-file').filter({hasText:'remote-source.psd'}).getByText('本机未找到',{exact:true}).waitFor()
-    await page.getByRole('button', { name: '复制接续 Prompt' }).click()
+    await page.getByRole('button', { name: '复制接续说明' }).click()
     await page.getByText('已复制到剪贴板').waitFor({ state: 'visible' })
     const clipText = await page.evaluate(() => navigator.clipboard.readText())
     assert.ok(clipText.includes('请继续「memory-hub」项目'), 'Clipboard prompt missing project header')

@@ -72,7 +72,10 @@ export function timeline(db,id) {
   return {...row, messages:db.prepare('SELECT * FROM messages WHERE session_id=? ORDER BY seq').all(id)}
 }
 export function memories(db,filters={}) {
-  let sql = `SELECT m.*,${memorySourceSQL} source FROM memories m LEFT JOIN sessions s ON s.id=m.source_session_id WHERE 1=1`
+  let sql = `SELECT m.*,${memorySourceSQL} source,
+    EXISTS(SELECT 1 FROM memory_revisions r WHERE r.memory_id=m.id AND r.rev_no=1
+      AND r.author_agent='memory-hub:auto') AS auto_remembered
+    FROM memories m LEFT JOIN sessions s ON s.id=m.source_session_id WHERE 1=1`
   const params = []
   for (const key of ['project_id','category','scope','status','source','id']) {
     if (!filters[key]) continue

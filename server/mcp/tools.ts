@@ -26,7 +26,7 @@ function tool<T extends string>(name: T, description: string, properties: Fields
 export const tools = [
   tool('memory_search', '全文检索记忆，默认只召回正式记忆。支持一两个中文字，命中会更新使用统计。',
     { query: text(500), ...filters }, ['query']),
-  tool('memory_list', '按更新时间列出记忆，默认仅正式记忆。可按项目、来源、类别和状态筛选。', filters),
+  tool('memory_list', '开始工作时只传当前工作目录 cwd，读取已确认且无冲突的全局与本项目记忆摘要。省略 cwd 时按更新时间列出记忆，可用其他条件筛选。', { ...filters, cwd: text(4096) }),
   tool('memory_add', '创建一条记忆和首个版本。省略 project_id 为全局记忆，默认正式。',
     { ...project, ...details, status: choices('active', 'candidate'), reason: changes.reason,
       source_session_id: id, source_message_id: id, source_excerpt: text(2048) }, ['title', 'content'], true),
@@ -61,6 +61,7 @@ export function parseCall(params: Record<string, unknown>): Call | undefined {
       (field.enum && !field.enum.includes(value))) return
   }
   const a = args as Call['args']
+  if (tool.name === 'memory_list' && a.cwd && Object.keys(a).length !== 1) return
   const changed = Object.keys(details).some(k => Object.hasOwn(a, k))
   if (tool.name === 'memory_update' && !changed) return
   if (tool.name === 'memory_supersede') {

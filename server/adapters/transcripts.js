@@ -14,15 +14,11 @@ const syntheticSource = /^(?:system|skill(?:[-_].*)?|hook|synthetic|internal|sub
 const txtUserMarker = /^user:(?:\s+(.*)|\s*)$/i;
 const txtAssistantMarker = /^(?:assistant:(?:\s+(.*)|\s*)|A:(?:\s+(.*)|\s*))$/;
 const txtSkipMarker = /^(?:\[(?:tool[ _-]?call|tool[ _-]?result|thinking|think|reasoning|redacted)\b[^\]]*\]|(?:system|tool|developer):(?:\s|$))/i;
-const privateFields = ['private', 'is_private', 'isPrivate'];
 
 const string = value => typeof value === 'string' ? value.trim() : '';
 const object = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 
-function confidential(row) {
-  return privateSession(row) || privateFields.some(key => [true, 1, '1', 'true'].includes(row?.[key])) ||
-    row?.visibility === 'private';
-}
+const confidential = privateSession;
 
 function hidden(row) {
   return row?.hidden || row?.isHidden || row?.isMeta || row?.isSynthetic || row?.synthetic || row?.ignored ||

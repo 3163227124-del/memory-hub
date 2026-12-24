@@ -22,6 +22,9 @@ test('observed root path does not swallow child project; .git worktree remote is
   const mainRepo = join(root, 'art')
   const worktreeDir = join(root, 'worktrees', 'duo')
   const wtGitDir = join(mainRepo, '.git', 'worktrees', 'duo')
+  // This fixture represents folders outside any repository. Stop discovery
+  // before it reaches the developer's checkout and inherits its origin.
+  mkdirSync(join(root, '.git'))
   mkdirSync(childDir, { recursive: true })
   mkdirSync(wtGitDir, { recursive: true })
   mkdirSync(worktreeDir, { recursive: true })

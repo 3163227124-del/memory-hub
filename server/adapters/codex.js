@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { lstat, readdir } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { createInterface } from 'node:readline';
 import { iso, privateSession, session, bodyText as text } from './common.js';
@@ -51,6 +51,7 @@ async function rollout(root, path, warn) {
           role = p.role;
           content = text(p.content);
         }
+        if (privateSession(p) || p.isSynthetic || p.isMeta || p.hidden) continue;
         if (!['user', 'assistant'].includes(role) || !content || (role === 'user' && injected.test(content))) continue;
         // Codex often emits both an event and a response item for the same utterance.
         const previous = messages.at(-1);
@@ -68,18 +69,37 @@ async function rollout(root, path, warn) {
   for (const m of messages) delete m.event;
   // Child threads share session_id with the parent, but each rollout has its own id.
   // Older exports only include session_id.
-  return session(path, meta.id || meta.session_id || relative(root, path), meta.title,
+  const record = session(path, meta.id || meta.session_id || relative(root, path), meta.title,
     cwd, model, meta.timestamp || first, last, messages);
+  // Delegated tasks appear as user turns in a child rollout. Retain them for
+  // local history, but never infer the user's decisions from them.
+  if (meta.parent_thread_id || meta.source?.subagent || meta.source === 'subagent') record.delegated = true;
+  return record;
 }
 
-export async function* codex(root, warn) {
+export async function* codex(root, warn, cache) {
   const seen = new Set();
   for await (const path of files(root, warn)) {
-    let result;
-    try { result = await rollout(root, path, warn); }
+    let result, stamp;
+    try {
+      if (cache) {
+        const info = await lstat(path, { bigint: true });
+        if (!info.isFile()) continue;
+        stamp = [info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':');
+        const prior = cache.previous.get(path);
+        if (prior?.stamp === stamp && !seen.has(prior.id)) {
+          // Preserve the same first-file-wins rule as a full import.
+          seen.add(prior.id);
+          cache.next.set(path, prior);
+          continue;
+        }
+      }
+      result = await rollout(root, path, warn);
+    }
     catch { warn('Codex 部分会话文件无法读取', true); continue; }
     if (!result || seen.has(result.external_id)) continue;
     seen.add(result.external_id);
+    if (cache) cache.next.set(path, { stamp, id: result.external_id });
     yield result;
   }
 }

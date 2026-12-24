@@ -18,11 +18,27 @@ export function text(value) {
 
 // Remove known machine-injected blocks while retaining surrounding human text.
 export function bodyText(value) {
-  return text(value).replace(/<(system-reminder|environment_context|user_instructions|developer_instructions|collaboration_mode|turn_aborted|subagent_notification|app-context|permissions instructions)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/gi, '\n').trim();
+  const body = text(value).replace(/<(system-reminder|environment_context|user_instructions|developer_instructions|collaboration_mode|turn_aborted|subagent_notification|app-context|permissions instructions|hook_context|session_context)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/gi, '\n').trim();
+  return stripSharedContext(body);
+}
+
+// Alma can store the transformed turn. Strip the generated context before
+// indexing, so it never becomes evidence or a fresh decision on another device.
+export function stripSharedContext(body) {
+  if (!body.startsWith('Memory Hub ·')) return body;
+  const match = /^Memory Hub ·[^\r\n]*\r?\n(\{[^\r\n]+\})\r?\n\r?\n用户本次消息\r?\n/.exec(body);
+  if (!match || match[0].length > 5000) return body;
+  try {
+    const data = JSON.parse(match[1]);
+    if (Array.isArray(data.global) && Array.isArray(data.project)) return body.slice(match[0].length);
+  } catch { /* Preserve user text that happens to start with the product name. */ }
+  return body;
 }
 
 export function privateSession(row) {
-  return [row?.is_incognito, row?.incognito, row?.isIncognito].some(v => [true, 1, '1', 'true'].includes(v));
+  return row?.visibility === 'private' ||
+    [row?.is_incognito, row?.incognito, row?.isIncognito, row?.private, row?.is_private, row?.isPrivate]
+      .some(v => [true, 1, '1', 'true'].includes(v));
 }
 
 export function session(raw_path, id, title, cwd, model, start, end, messages) {

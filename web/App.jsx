@@ -1,12 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Check, ChevronRight, CircleAlert, Settings2, Database, Library, ArchiveRestore,
+  Check, ChevronRight, CircleAlert, CircleHelp, Settings2, Database, Library, ArchiveRestore,
   Folder, Play, PanelsTopLeft, Menu, Moon, PanelLeftClose,
-  PanelLeftOpen, CassetteTape, RefreshCw, Search, Sun, X,
+  PanelLeftOpen, CassetteTape, Import, Plug, MonitorSmartphone, RefreshCw, Search, Sun, X,
 } from 'lucide-react'
-import { ImportDialog } from './src/Sources.jsx'
 import { WindowControls } from './src/WindowControls.jsx'
-import { Hub, api, Heading, Loading, ErrorBox, cx, useHub } from './src/shared.jsx'
+import { Hub, api, DrawerHead, Heading, Loading, ErrorBox, cx, useHub } from './src/shared.jsx'
 import { Coverage } from './src/Dashboard.jsx'
 import { Projects, ProjectEditor, SessionDrawer, Handoff } from './src/Projects.jsx'
 import { Backups, BackupStatus } from './src/Backups.jsx'
@@ -14,7 +13,7 @@ import { ProjectDeck, recentProjects } from './src/ProjectDeck.jsx'
 import { Workbench } from './src/Workbench.jsx'
 import { MemoryDrawer, Conflicts } from './src/Memory.jsx'
 import { SearchDialog, Settings } from './src/Connections.jsx'
-import { SyncProvider, SyncStatus } from './src/Continuity.jsx'
+import { AutoImportButton, ImportPanel, SyncProvider, SyncStatus } from './src/Continuity.jsx'
 
 const pages = {
   overview: ['工作台', PanelsTopLeft], projects: ['项目', Folder],
@@ -26,19 +25,52 @@ function route() {
   const [key, query] = location.hash.slice(1).split('?')
   return {page: Object.hasOwn(pages, key) ? key : 'overview', params: Object.fromEntries(new URLSearchParams(query))}
 }
+function QuickGuide({ projectId }) {
+  const { open, close, go, stats, syncing } = useHub()
+  function launch(kind, props) {
+    close()
+    open(kind, props)
+  }
+  return <>
+    <DrawerHead title="你想做什么？"/>
+    <div className="quick-guide">
+      <button onClick={() => go('settings',{section:'devices'})}>
+        <RefreshCw/><span><strong>自动导入新对话</strong>首次默认全选，开启后自动跟进新对话。可以随时调整来源或暂停。</span><ChevronRight/>
+      </button>
+      <button disabled={syncing} onClick={() => launch('import')}>
+        <Import/><span><strong>只导入一次</strong>读取本机历史，在「最近会话」查看已有的聊天记录。</span><ChevronRight/>
+      </button>
+      {stats?.messages > 0 && <button onClick={() => launch('search', {initialType:'message'})}>
+        <Search/><span><strong>找回对话，保存关键结论</strong>搜索聊过的内容，打开消息，点「存为记忆」。</span><ChevronRight/>
+      </button>}
+      <button onClick={() => go('settings', projectId ? {section:'agents',project:projectId} : {section:'agents'})}>
+        <Plug/><span><strong>让不同 Agent 共享记忆</strong>接入常用客户端，在同一目录打开新对话，自动读取已生效的记忆。</span><ChevronRight/>
+      </button>
+      {stats?.candidates > 0 && <button onClick={() => go('memories', {status:'candidate'})}>
+        <Library/><span><strong>审核 {stats.candidates} 条记忆</strong>对照原文，选择「审核通过」或「拒绝」，填写原因后确认。</span><ChevronRight/>
+      </button>}
+      {stats?.messages > 0 && <button onClick={() => go('coverage')}>
+        <Database/><span><strong>从会话中批量提炼记忆</strong>在「数据来源」运行离线提炼，逐条审核生成的候选记忆。</span><ChevronRight/>
+      </button>}
+      <button onClick={() => go('settings', {section:'devices'})}>
+        <MonitorSmartphone/><span><strong>同步到另一台电脑</strong>在「跨电脑同步」里配对一次，两台电脑在线时自动交换记忆。</span><ChevronRight/>
+      </button>
+    </div>
+  </>
+}
 function Overlay({layer}) {
   const {close} = useHub()
   const dialog = useRef()
   const {kind, props} = layer
-  const Panel = {import: ImportDialog, search: SearchDialog, memory: MemoryDrawer, session: SessionDrawer, project: ProjectEditor}[kind]
+  const Panel = {guide: QuickGuide, import: ImportPanel, search: SearchDialog, memory: MemoryDrawer, session: SessionDrawer, project: ProjectEditor}[kind]
   useEffect(() => {
     const node = dialog.current
     node.showModal()
     node.querySelector('[data-focus]')?.focus()
     return () => node.close()
   }, [])
-  return <dialog ref={dialog} aria-label={{import:'导入本机历史',search:'全局搜索',memory:'记忆详情',session:'历史会话',project:'项目设置'}[kind]}
-    className={cx('overlay',['import','search'].includes(kind) ? 'palette' : 'drawer')}
+  return <dialog ref={dialog} aria-label={{guide:'使用指南',import:props.automatic?'设置自动导入':'导入本机历史',search:'全局搜索',memory:'记忆详情',session:'历史会话',project:'项目设置'}[kind]}
+    className={cx('overlay',['guide','import','search'].includes(kind) ? 'palette' : 'drawer')}
     onCancel={e => {e.preventDefault(); close()}}
     onClick={e => { if (e.target === e.currentTarget) close() }}>
     <div className="overlay-inner"><Panel {...props}/></div>
@@ -75,7 +107,7 @@ function Workspace() {
   },[menu])
   const tracks = useMemo(() => recentProjects(projects, memories), [projects, memories])
   const recent = tracks.slice(0, 4)
-  const pending = memories.filter(m=>m.status==='candidate').length
+  const pending = stats?.candidates
   const shortcutProject = (params.id && projects.find(p=>p.id===params.id))
     || (activeProjectId && projects.find(p=>p.id===activeProjectId))
     || tracks[0] || null
@@ -111,7 +143,7 @@ function Workspace() {
           </>}
           <a href={'#'+key} title={text} aria-label={text} aria-current={page===key?'page':undefined} onClick={()=>setMenu(false)}><Icon/><span>{text}</span>
             {key==='conflicts' && conflicts.length>0 && <b>{conflicts.length}</b>}
-            {key==='memories' && pending>0 && <b className="count">{pending}</b>}
+            {key==='memories' && pending>0 && <b className="count">待审 {pending}</b>}
           </a>
         </React.Fragment>)}
       </nav>
@@ -125,7 +157,9 @@ function Workspace() {
         {search}
         <div className="tools">
           {!board && page!=='handoff' && <button className="btn ghost resume-shortcut" title={shortcutLabel} aria-label={shortcutLabel} onClick={()=>go('handoff',shortcutProject?{id:shortcutProject.id}:{}) }><Play/>接续</button>}
-          {page!=='coverage' && (!board || memories.length>0 || stats?.sessions>0) && <button className="btn ghost import-action" title="选择要导入的本机历史" disabled={syncing} onClick={()=>open('import')}><RefreshCw className={syncing?'animate-spin':''}/>{syncing?'导入中':'手动导入'}</button>}
+          {board && (page !== 'overview' || memories.length > 0 || stats?.sessions > 0 || Object.keys(params).length > 0) && <AutoImportButton/>}
+          {!board && !['coverage','settings'].includes(page) && <button className="btn ghost import-action" disabled={syncing} onClick={()=>open('import')}>{syncing ? <><RefreshCw className="animate-spin"/>导入中</> : <><Import/>导入一次</>}</button>}
+          {board && <button className="btn ghost guide-action" aria-label="使用指南" title="使用指南" onClick={()=>open('guide',{projectId:shortcutProject?.id})}><CircleHelp/><span>使用指南</span></button>}
           <button className="icon-btn" title={dark?'切换浅色':'切换深色'} aria-label={dark?'切换浅色':'切换深色'} onClick={()=>setTheme(dark?'light':'dark')}>{dark?<Sun/>:<Moon/>}</button>
         </div>
         <WindowControls/>
@@ -165,6 +199,7 @@ export default function App() {
   const applied = useRef(0)
   const markChanged = useCallback(()=>setRevision(value=>value+1),[])
   const [syncing,busy] = useState(false)
+  const [extracting,setExtracting] = useState(false)
   const [notice,notify] = useState(null)
   const [layers,show] = useState([])
   const [activeProjectId,setActiveProjectId] = useState('')
@@ -228,16 +263,34 @@ export default function App() {
       const result=await api('/sync','POST',{sources})
       const state=await refresh()
       if(state){
-        const failed=result.runs.filter(s=>s.status!=='healthy').length
-        toast(failed ? `${failed} 个来源未完整导入，请查看数据来源` : `导入完成，共 ${state.stats.sessions} 个会话`,failed?'error':'ok')
+        const failed = result.runs.filter(run => run.status === 'error' || run.status === 'partial').length
+        const changes = result.runs.reduce((sum, run) => sum + run.added + run.updated, 0)
+        const done = changes ? `已导入或更新 ${changes} 个会话` : '检查完成，所选来源暂无新增或更新的会话'
+        toast(failed ? `${failed} 个来源未完整导入，请查看数据来源` : done,failed?'error':'ok')
         if (failed) go('coverage')
       }
     }catch(e){toast(e.message,'error')}finally{busy(false)}
   }
-  const context = {projects:[],memories:[],sources:[],conflicts:[],...data,...view,activeProjectId,setActiveProjectId,loading:!data,error,version,refresh,sync,syncing,go,open,close,toast,notice}
+  async function extractHistory() {
+    if (syncing || extracting) return
+    setExtracting(true)
+    try {
+      const { added } = await api('/extract','POST',{mode:'offline'})
+      const state = await refresh()
+      toast(added ? `离线提炼完成，新增 ${added} 条待审核记忆` : '离线提炼完成，暂无新候选。可在会话中选择「存为记忆」。')
+      return state && added
+    } catch (error) {
+      toast(error.message, 'error')
+    } finally {
+      setExtracting(false)
+    }
+  }
+  const context = {projects:[],memories:[],sources:[],conflicts:[],...data,...view,activeProjectId,setActiveProjectId,loading:!data,error,version,refresh,sync,syncing,extractHistory,extracting,go,open,close,toast,notice}
   return <Hub.Provider value={context}>
-    <SyncProvider onRevision={markChanged}><Workspace/></SyncProvider>
-    {layers.map(layer=><Overlay key={layer.key} layer={layer}/>)}
-    {!layers.length && <Notice/>}
+    <SyncProvider onRevision={markChanged}>
+      <Workspace/>
+      {layers.map(layer=><Overlay key={layer.key} layer={layer}/>)}
+      {!layers.length && <Notice/>}
+    </SyncProvider>
   </Hub.Provider>
 }

@@ -281,6 +281,45 @@ test('fs.watch 自动触发增量扫描且不与手动扫描竞态', async t => 
   assert.deepEqual(db.prepare('SELECT content FROM memories').all().map(r => r.content), ['验证通过：监听自动捕获'])
 })
 
+test('自动检查只解析变化的 Codex 文件，继续聊天会推迟整理，空闲后自动生成一次候选', async t => {
+  const { dbPath, paths, defer } = sandbox(t)
+  const db = openDb(dbPath)
+  let stamp = Date.parse('2026-12-25T00:00:00Z')
+  const c = createContinuity({db, paths, service:createVersioning(db), pollMs:50, debounceMs:15, clock:()=>stamp})
+  defer(async () => { await c.stop(); db.close() })
+  const write = messages => writeCodex(paths.codex, 'active', 'active', 'C:/demo', ['基线', ...messages])
+  write([])
+  writeCodex(paths.codex, 'old', 'old', 'C:/demo', ['历史会话'])
+  const config = { enabled:true, sources:['codex'], idleMinutes:15 }
+  await c.start()
+  await c.configure(config)
+  const scans = () => db.prepare('SELECT scanned FROM source_sync_runs ORDER BY id').all().map(r=>r.scanned)
+  assert.deepEqual(scans(), [2])
+  assert.equal(c.status().nextOrganizeAt, null)
+  async function until(ready) {
+    const deadline = Date.now()+4000
+    while (!ready() && Date.now()<deadline) await delay(25)
+    assert.ok(ready(),JSON.stringify({status:c.status(),scans:scans()}))
+  }
+  write(['验证通过：小步导入'])
+  await until(()=>c.status().pendingSessions === 1)
+  assert.equal(c.status().nextOrganizeAt,'2026-12-25T00:15:00.000Z')
+  stamp += 10*60000
+  write(['验证通过：小步导入','下一步：复查项目设置'])
+  await until(()=>c.status().nextOrganizeAt === '2026-12-25T00:25:00.000Z')
+  assert.deepEqual(scans(), [2,1,1])
+  stamp += 6*60000
+  await until(()=>c.status().lastCheckedAt === new Date(stamp).toISOString())
+  assert.equal(c.status().addedCandidates,0)
+  stamp += 10*60000
+  await until(()=>c.status().pendingSessions === 0)
+  assert.equal(c.status().addedCandidates,2)
+  assert.equal(c.status().nextOrganizeAt,null)
+  await c.run({action:'scan'})
+  assert.deepEqual(scans(), [2,1,1,2])
+  assert.equal(c.status().addedCandidates,2)
+})
+
 test('空闲轮询在无文件变化时不新增 source_sync_runs 记录', async t => {
   const { dbPath, paths, defer } = sandbox(t)
   writeCodex(paths.codex, 'idle', 'sess-idle', 'C:/demo/idle', ['决定采用空闲基线方案'])

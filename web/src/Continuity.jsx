@@ -1,29 +1,143 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
-import { CircleAlert, Clock, Copy, Laptop, Monitor, Radio, RefreshCw } from 'lucide-react'
-import { SourceIcon } from './Sources.jsx'
-import { api, copy, num, editorSources, optionalSources, sourceLabels, sourceName, time, useHub } from './shared.jsx'
+import { CircleAlert, Clock, Copy, Laptop, Monitor, Radio, RefreshCw, X } from 'lucide-react'
+import {
+  AutoRememberField, defaultAutoRemember, defaultSelection, ImportDialog,
+  isFirstAutoConfig, SourceChoices, supportsAutoRemember,
+} from './Sources.jsx'
+import { api, copy, num, sourceLabels, time, useHub } from './shared.jsx'
 import './continuity.css'
 
 const SyncContext = createContext(null)
 export function useCollection() {
   return useContext(SyncContext).collection
 }
-const standardSources = Object.keys(sourceLabels).filter(id => !optionalSources.includes(id))
+export function useAgents() {
+  return useContext(SyncContext).agents
+}
 const count = value => value == null ? '—' : num(value)
 const message = error => error?.message || (error ? String(error) : '')
 const isCollection = data => typeof data?.enabled === 'boolean' && Array.isArray(data.sources)
   && data.sources.every(id => Object.hasOwn(sourceLabels, id))
+  && (data.autoRemember === undefined || typeof data.autoRemember === 'boolean')
+  && (data.rememberedDecisions === undefined || (typeof data.rememberedDecisions === 'number' && Number.isFinite(data.rememberedDecisions)))
 const isDevice = device => device?.id != null && typeof device.name === 'string'
 const isNetwork = data => typeof data?.enabled === 'boolean' && typeof data.deviceName === 'string'
   && Array.isArray(data.peers) && data.peers.every(peer => isDevice(peer) && typeof peer.online === 'boolean')
   && Array.isArray(data.pending) && data.pending.every(isDevice)
+const isAgents = data => Array.isArray(data) && data.every(item => typeof item?.client === 'string'
+  && (item.lastReadAt === undefined || item.lastReadAt === null || typeof item.lastReadAt === 'string')
+  && (item.lastReadCount === undefined || item.lastReadCount === null || (typeof item.lastReadCount === 'number' && Number.isFinite(item.lastReadCount) && item.lastReadCount >= 0))
+  && (item.outdated === undefined || typeof item.outdated === 'boolean'))
 
+export const agentNames = {
+  codex: 'Codex',
+  gemini: 'Gemini CLI',
+  claude: 'Claude Code',
+  alma: 'Alma',
+}
+
+function formatReadMeta(item) {
+  if (!item.lastReadAt) return ''
+  const when = time(item.lastReadAt)
+  if (!when || when === '未知时间' || when === '暂无记录') return ''
+  if (item.lastReadCount === 0) return `${when} · 已连接，当前无可用记忆`
+  if (typeof item.lastReadCount === 'number') return `${when} · ${num(item.lastReadCount)} 条`
+  return when
+}
+
+export function agentState(item) {
+  if (!item || item.error) {
+    return { key: 'error', label: '配置异常', short: '异常', tone: 'rose', readMeta: '', detail: item?.error || '无法读取客户端配置' }
+  }
+  const readMeta = formatReadMeta(item)
+  if (item.installed && item.outdated === true) {
+    return {
+      key: 'outdated',
+      label: '旧配置需更新',
+      short: '需更新',
+      tone: 'amber',
+      readMeta,
+      detail: readMeta
+        ? `检测到旧版接入配置，请更新。最近启动读取 ${readMeta}。`
+        : '检测到旧版接入配置，请更新以启用最新启动读取。',
+    }
+  }
+  if (item.installed && readMeta) {
+    return {
+      key: 'read',
+      label: '已读取',
+      short: '已读取',
+      tone: 'green',
+      readMeta,
+      detail: `最近启动读取 ${readMeta}。`,
+    }
+  }
+  if (item.installed) {
+    return {
+      key: 'waiting',
+      label: '等待首次读取',
+      short: '等待首次读取',
+      tone: 'amber',
+      readMeta: '',
+      detail: '已写入配置，等待客户端在新对话启动时读取。',
+    }
+  }
+  if (item.foreign) {
+    return { key: 'foreign', label: '其他安装', short: '其他安装', tone: 'slate', readMeta: '', detail: '请先在原安装位置移除接入配置。' }
+  }
+  return { key: 'unconfigured', label: '未接入', short: '未接入', tone: 'slate', readMeta: '', detail: '' }
+}
+
+export function summarizeAgents({ data, unavailable }) {
+  if (unavailable) return { tone: 'rose', label: '客户端状态暂不可用', configured: 0, read: 0, waiting: 0, outdated: 0, errors: 0, foreign: 0, items: [] }
+  if (!Array.isArray(data)) return { tone: 'slate', label: '', configured: 0, read: 0, waiting: 0, outdated: 0, errors: 0, foreign: 0, items: [] }
+  const items = data.map(item => ({ ...item, name: agentNames[item.client] || item.client, state: agentState(item) }))
+  const read = items.filter(i => i.state.key === 'read')
+  const waiting = items.filter(i => i.state.key === 'waiting')
+  const outdated = items.filter(i => i.state.key === 'outdated')
+  const errors = items.filter(i => i.state.key === 'error')
+  const foreign = items.filter(i => i.state.key === 'foreign')
+  const configured = read.length + waiting.length + outdated.length
+  let label = '尚未接入 Agent'
+  let tone = 'slate'
+  if (outdated.length > 0) {
+    const parts = [`${outdated.length} 个旧配置需更新`]
+    if (read.length > 0) parts.push(`${read.length} 个已读取`)
+    if (waiting.length > 0) parts.push(`${waiting.length} 个等待首次读取`)
+    label = parts.join(' · ')
+    tone = 'amber'
+  } else if (read.length > 0 && waiting.length === 0) {
+    label = read.length === 1
+      ? `${read[0].name} 已读取 · ${read[0].state.readMeta}`
+      : `${read.length} 个客户端已读取`
+    tone = 'green'
+  } else if (read.length > 0 && waiting.length > 0) {
+    label = `${read.length} 个已读取 · ${waiting.length} 个等待首次读取`
+    tone = 'amber'
+  } else if (waiting.length > 0) {
+    label = waiting.length === 1
+      ? `${waiting[0].name} 等待首次读取`
+      : `${waiting.length} 个客户端等待首次读取`
+    tone = 'amber'
+  } else if (foreign.length > 0) {
+    label = '检测到其他安装，待检查'
+    tone = 'slate'
+  } else if (errors.length > 0) {
+    const sameDbError = errors.length === items.length && errors.every(i => i.state.detail.includes('本机文件数据库'))
+    label = sameDbError ? '自动读取需本机文件数据库' : `客户端配置异常 · ${errors.length} 个`
+    tone = 'rose'
+  }
+  if (configured > 0 && errors.length > 0) label += ` · ${errors.length} 个异常`
+  return { tone, label, configured, read: read.length, waiting: waiting.length, outdated: outdated.length, errors: errors.length, foreign: foreign.length, items }
+}
 // Keep single-use invitations out of the shared status, including after POST.
-function statusOnly({ invitation, expiresAt, ...status }) {
+function statusOnly(value) {
+  if (Array.isArray(value)) return value
+  const { invitation, expiresAt, ...status } = value
   return status
 }
 
-function useEndpoint(path, valid) {
+function useEndpoint(path, valid, pollMs = 4000) {
   const [data, setData] = useState(null)
   const [unavailable, setUnavailable] = useState('')
   const [failure, setFailure] = useState('')
@@ -53,15 +167,15 @@ function useEndpoint(path, valid) {
   useEffect(() => {
     const poll = () => { if (!document.hidden) read() }
     read()
-    const timer = setInterval(poll, 4000)
+    const timer = pollMs > 0 ? setInterval(poll, pollMs) : null
     document.addEventListener('visibilitychange', poll)
     return () => {
-      clearInterval(timer)
+      if (timer) clearInterval(timer)
       document.removeEventListener('visibilitychange', poll)
       reading.current?.abort()
       reading.current = null
     }
-  }, [read])
+  }, [read, pollMs])
 
   async function post(body) {
     if (writing.current || unavailable || !data) return
@@ -102,21 +216,100 @@ function useRevision(value, onRevision) {
 export function SyncProvider({ onRevision, children }) {
   const collection = useEndpoint('/continuity', isCollection)
   const network = useEndpoint('/peers', isNetwork)
+  const agents = useEndpoint('/agents', isAgents, 12000)
   useRevision(collection.data?.revision, onRevision)
   useRevision(collection.data?.summaries?.revision, onRevision)
   useRevision(collection.data ? collection.data.lastMcpCall || 0 : null, onRevision)
   // Older peers only advertise lastSyncAt. With revision, idle heartbeats need no list reload.
   const peerRevision = network.data?.revision ?? network.data?.peers.map(p => [p.id, p.lastSyncAt])
   useRevision(JSON.stringify(peerRevision), onRevision)
-  return <SyncContext.Provider value={{ collection, network }}>{children}</SyncContext.Provider>
+  return <SyncContext.Provider value={{ collection, network, agents }}>{children}</SyncContext.Provider>
 }
 
 function collectionStatus({ data, unavailable, failure }) {
-  if (unavailable) return '采集不可用'
-  if (!data) return '采集读取中'
-  if (failure || data.lastError) return '采集异常'
-  if (data.running) return '采集中'
-  return data.enabled ? '采集已开启' : data.sources.length ? '采集已暂停' : '采集未开启'
+  if (unavailable) return '导入不可用'
+  if (!data) return '读取中'
+  if (failure || data.lastError) return '导入异常'
+  if (data.running) return '正在导入'
+  return data.enabled ? '自动导入已开启' : data.sources.length ? '自动导入已暂停' : '自动导入未开启'
+}
+
+function nextOrganization(data) {
+  if (!data?.enabled || !data.pendingSessions || !data.nextOrganizeAt) return ''
+  const date = new Date(data.nextOrganizeAt)
+  if (!Number.isFinite(date.valueOf())) return ''
+  if (date.valueOf() <= Date.now()) return '即将整理'
+  const tomorrow = date.toDateString() === new Date().toDateString() ? '' : '明天 '
+  return '预计 ' + tomorrow + date.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}) + ' 整理'
+}
+
+function importedSessions(sources, selected) {
+  const recorded = sources.filter(row => selected.includes(row.source) && row.session_count > 0)
+  if (!recorded.length) return '等待本机出现会话'
+  const sessions = recorded.reduce((sum, row) => sum + row.session_count, 0)
+  return `已从 ${recorded.length} 个来源收录 ${num(sessions)} 个会话`
+}
+
+export function AutoImportButton() {
+  const { go, open, syncing, sources } = useHub()
+  const collection = useCollection()
+  const { data, busy, unavailable, failure } = collection
+  const problem = unavailable || failure || data?.lastError
+  const configure = !!data && !problem && !data.enabled
+  const active = !problem && data?.enabled
+  const label = configure ? (data.sources.length ? '恢复自动导入' : '开启自动导入') : collectionStatus(collection)
+  const detail = active && !busy && !syncing && (nextOrganization(data) || importedSessions(sources, data.sources))
+  return <button className="btn auto-import" data-active={active} data-error={!!problem} aria-label={busy || syncing ? '导入中…' : label}
+    title={problem || (active ? `已选 ${data.sources.length} 个来源 · 空闲 ${data.idleMinutes} 分钟后整理` : '选择自动导入的来源')}
+    disabled={!!busy || syncing} onClick={() => configure ? open('import',{automatic:true}) : go('settings',{section:'devices'})}>
+    {problem ? <CircleAlert/> : <Radio/>}
+    {busy || syncing ? '导入中…' : label}
+    {detail && <small>{detail}</small>}
+  </button>
+}
+
+export function ImportPanel({ automatic = false }) {
+  const collection = useCollection()
+  const agents = useAgents()
+  const { go, close } = useHub()
+  const [enabledStep, setEnabledStep] = useState(null)
+  if (automatic && enabledStep) {
+    const summary = summarizeAgents(agents)
+    return <div className="source-picker onboarding-next">
+      <div className="between">
+        <h2>自动导入已开启</h2>
+        <button className="icon-btn" onClick={close} aria-label="关闭"><X/></button>
+      </div>
+      <p className="muted">
+        已启用 {enabledStep.sources.length} 个来源{enabledStep.hasAutoRemember
+          ? (enabledStep.autoRemember ? '，明确的项目决定会随增量导入写入项目记忆，其余候选仍待审核。' : '，新增消息仅生成待审核候选。')
+          : '，之后有新对话会自动更新。'}
+      </p>
+      <div className="next-agent-box">
+        <strong>下一步 · 接入常用 Agent</strong>
+        <p className="small muted">{summary.configured > 0
+          ? `当前${summary.label}。可到接入页核对配置或预览新对话读取内容。`
+          : '接入一次，以后在同一项目目录开新对话就能自动读取项目记忆。'}</p>
+        {summary.errors > 0 && summary.configured === 0 && <p className="small sync-error">{summary.label}</p>}
+      </div>
+      <div className="between source-submit">
+        <button className="btn ghost" onClick={close}>先回工作台</button>
+        <button className="btn primary" onClick={() => { close(); go('settings', { section: 'agents' }) }}>
+          {summary.configured > 0 ? '查看 Agent 状态' : '去接入 Agent'}
+        </button>
+      </div>
+    </div>
+  }
+  if (automatic && (!collection.data || collection.data.enabled)) {
+    return <div className="source-picker">
+      <p>{collectionStatus(collection)}</p>
+      <button className="btn" onClick={()=>go('settings',{section:'devices'})}>管理自动导入</button>
+    </div>
+  }
+  return <ImportDialog automatic={automatic} collection={collection} onEnabled={step => {
+    setEnabledStep(step)
+    agents.read()
+  }}/>
 }
 
 function networkStatus({ data, unavailable, failure }) {
@@ -132,15 +325,17 @@ function networkStatus({ data, unavailable, failure }) {
 
 export function SyncStatus({ onClick }) {
   const { collection, network } = useContext(SyncContext)
-  const summary = `${collectionStatus(collection)} · ${networkStatus(network)}`
+  const networkLabel = networkStatus(network)
+  const summary = networkLabel === '未配对' ? collectionStatus(collection) : `${collectionStatus(collection)} · ${networkLabel}`
   const error = collection.unavailable || collection.failure || collection.data?.lastError || network.unavailable ||
     network.failure || network.data?.lastError || network.data?.peers.some(peer => peer.lastError)
   const pending = !error && Boolean(network.data?.pending.length)
   const Icon = error ? CircleAlert : RefreshCw
+  const next = nextOrganization(collection.data)
   return <button type="button" className="sync-entry" aria-label="同步状态" aria-describedby="sync-summary"
     title={`同步状态 · ${summary}`} data-error={Boolean(error)} data-pending={pending} onClick={onClick}>
     <Icon size={16} aria-hidden="true" />
-    <span><strong>同步状态</strong><small id="sync-summary">{summary}</small></span>
+    <span><strong>同步状态</strong><small id="sync-summary">{summary}</small>{!error && next && <small>{next}</small>}</span>
   </button>
 }
 
@@ -163,84 +358,112 @@ function Failure({ endpoint }) {
   </div>
 }
 
-function Sources({ title, ids, chosen, change, disabled }) {
-  return <fieldset disabled={disabled} className="sync-sources">
-    <legend>{title}</legend>
-    <div className="row">{ids.map(id => <label key={id}>
-      <input type="checkbox" value={id} checked={chosen.includes(id)}
-        onChange={event => change(event.target.checked ? [...chosen, id] : chosen.filter(item => item !== id))} />
-      <SourceIcon id={id}/>{sourceName(id)}
-    </label>)}</div>
-  </fieldset>
-}
-
 function Collection() {
-  const { collection } = useContext(SyncContext)
+  const collection = useCollection()
+  const agents = useAgents()
   const { data, busy, unavailable, post } = collection
-  const { syncing } = useHub()
+  const { syncing, sources, go, open, toast, stats } = useHub()
   const [draft, setDraft] = useState(null)
-  const saved = { sources: data?.sources || [], idleMinutes: data?.idleMinutes ?? 15 }
-  const form = draft || saved
+  const hasAutoRemember = supportsAutoRemember(data)
+  const saved = {
+    sources: data?.sources || [],
+    idleMinutes: data?.idleMinutes ?? 15,
+    ...(hasAutoRemember ? { autoRemember: data.autoRemember } : {}),
+  }
+  const form = draft ?? {
+    sources: defaultSelection(data),
+    idleMinutes: saved.idleMinutes,
+    ...(hasAutoRemember ? { autoRemember: defaultAutoRemember(data) } : {}),
+  }
   const minutes = Number(form.idleMinutes)
   const invalidMinutes = !Number.isSafeInteger(minutes) || minutes < 1 || minutes > 1440
   const invalid = !form.sources.length || invalidMinutes
-  const locked = Boolean(busy || unavailable)
-  const canRun = data?.enabled && !locked && !data.running && !syncing && !draft && saved.sources.length > 0
-  const choose = sources => setDraft({ ...form, sources })
+  const locked = Boolean(busy || unavailable || syncing)
+  const canRun = data?.enabled && !locked && !data.running && !draft
+  const next = nextOrganization(data)
+  const agentSummary = summarizeAgents(agents)
+  const remembered = typeof data?.rememberedDecisions === 'number' ? data.rememberedDecisions : null
+
   async function save(enabled) {
-    const body = enabled ? { sources: form.sources, idleMinutes: minutes } : saved
+    const firstConfig = isFirstAutoConfig(data)
+    const body = enabled
+      ? { sources: form.sources, idleMinutes: minutes, ...(hasAutoRemember ? { autoRemember: form.autoRemember } : {}) }
+      : saved
     const result = await post({ enabled, ...body })
-    if (enabled && result?.enabled) setDraft(null)
+    if (!result) return
+    setDraft(null)
+    if (!result.lastError) {
+      toast(enabled ? (firstConfig ? '自动导入已开启，接下来可接入 Agent' : '已保存，后续会话将自动导入') : '自动导入已暂停')
+    }
   }
-  return <>
-    <section className="mh-group sync-row" aria-label="自动采集" data-editing={Boolean(draft)}>
-      <h2><Radio size={17} />自动采集</h2>
-      <div>
-        <ReadNotice endpoint={collection} label="采集状态" />
-        {data && <>
-          {!unavailable && <div className="row small muted" role="status">
-            <strong>{data.enabled ? '已开启' : data.sources.length ? '已暂停' : '未开启'}</strong>
-            {data.running && <span>运行中</span>}
-            <span>上次扫描 {time(data.lastScanAt)}</span><span>最近变化 {time(data.lastChangeAt)}</span>
+
+  return <section className="mh-group sync-row" aria-label="自动导入" data-editing={Boolean(draft)}>
+    <h2><Radio size={17}/>本机会话</h2>
+    <div>
+      <ReadNotice endpoint={collection} label="导入状态"/>
+      {data && <>
+        <div className="auto-summary" data-active={data.enabled && !data.lastError && !unavailable}>
+          <div className="between">
+            <div role="status">
+              <strong>{collectionStatus(collection)}</strong>
+              {data.enabled && <p>{importedSessions(sources, saved.sources)}</p>}
+            </div>
+            <div className="row">
+              {draft && <button type="button" className="btn ghost" disabled={locked} onClick={() => setDraft(null)}>取消修改</button>}
+              {data.enabled && !draft
+                ? <button type="button" className="btn" disabled={locked} onClick={() => save(false)}>暂停自动导入</button>
+                : <button type="button" className="btn primary" disabled={locked || invalid} onClick={() => save(true)}>
+                  {busy === 'settings' ? '保存中…' : data.enabled ? '保存设置' : saved.sources.length ? '恢复自动导入' : '开启自动导入'}
+                </button>}
+            </div>
+          </div>
+          {!data.enabled && <p>{saved.sources.length ? '已保留上次的选择，恢复后会补上暂停期间的变化。' : '开启后先导入已有会话，自动跳过本机未找到的来源。之后有新对话就会更新。'}</p>}
+          {(data.enabled || stats.candidates > 0 || (remembered != null && remembered > 0)) && <div className="row">
+            {remembered != null && (data.enabled || remembered > 0) && <span>已自动记住 {count(remembered)} 条决定</span>}
+            {data.enabled && data.pendingSessions > 0 && <span>{count(data.pendingSessions)} 个会话待整理</span>}
+            {next && <strong>{next}</strong>}
+            {stats.candidates > 0 && <a className="settings-link" href="#memories?status=candidate">查看待审</a>}
+            {data.enabled && <button className="settings-link" onClick={()=>go('settings',{section:'agents'})}>
+              {agentSummary.configured > 0 ? agentSummary.label : '接入 Agent'}
+            </button>}
           </div>}
-          <p className="small muted">勾选授权的来源，启用后在本机采集会话。关闭网页后，Memory Hub 服务仍需运行。</p>
-          <Sources title="编辑器与 Copilot" ids={editorSources} chosen={form.sources} change={choose} disabled={locked} />
-          <Sources title="其他客户端" ids={standardSources} chosen={form.sources} change={choose} disabled={locked} />
-          <Sources title="可选来源 · 命令行" ids={optionalSources.filter(id => !editorSources.includes(id))} chosen={form.sources} change={choose} disabled={locked} />
-          <div className="row">
-            <button type="button" className="btn primary" disabled={locked || invalid || (data.enabled && !draft)} onClick={() => save(true)}>
-              {busy === 'settings' ? '保存中…' : data.enabled ? '保存设置' : '启用自动采集'}
-            </button>
-            {data.enabled && <button type="button" className="btn" disabled={locked} onClick={() => save(false)}>暂停采集</button>}
-            <button type="button" className="btn" disabled={!canRun} onClick={() => post({action:'scan'})}>{busy === 'scan' ? '扫描中…' : '立即扫描'}</button>
-            {draft && <button type="button" className="btn ghost" disabled={locked} onClick={() => setDraft(null)}>取消修改</button>}
-            {!form.sources.length && <span className="small muted">请至少选择一个来源</span>}
-            {draft && form.sources.length > 0 && <span className="small muted">更改尚未保存</span>}
-          </div>
-          <Failure endpoint={collection} />
-        </>}
-      </div>
-    </section>
-    <section className="mh-group sync-row" aria-label="阶段整理">
-      <h2><Clock size={17} />阶段整理</h2>
-      <div>
-        {data ? <>
-          <div className="row">
-            <label className="sync-minutes">空闲 <input type="number" min="1" max="1440" step="1" required aria-label="空闲分钟数" aria-invalid={invalidMinutes}
-              value={form.idleMinutes} disabled={locked} onChange={event => setDraft({...form, idleMinutes:event.target.value})} /> 分钟后整理</label>
-            <button type="button" className="btn" disabled={!canRun} onClick={() => post({action:'organize'})}>{busy === 'organize' ? '整理中…' : '立即整理'}</button>
-            <a className="btn ghost" href="#memories?status=candidate">查看待审</a>
-          </div>
+          {draft && <span className="small muted">{!form.sources.length ? '请至少选择一个来源' : '更改尚未保存'}</span>}
+          {data.summaries?.provider && data.summaries.provider !== 'off' && <p className="sync-error">已开启模型摘要，所选来源的新增片段会发送给已配置的模型。</p>}
+        </div>
+        <Failure endpoint={collection}/>
+        <SourceChoices chosen={form.sources} disabled={locked} change={sources => setDraft({...form, sources})}/>
+        {hasAutoRemember && <AutoRememberField checked={form.autoRemember} disabled={locked}
+          onChange={autoRemember => setDraft({...form, autoRemember})}/>}
+        <div className="sync-idle">
+          <label className="sync-minutes"><Clock size={15}/>每段会话空闲
+            <input type="number" min="1" max="1440" step="1" required aria-label="空闲分钟数" aria-invalid={invalidMinutes}
+              value={form.idleMinutes} disabled={locked} onChange={event => setDraft({...form, idleMinutes:event.target.value})}/>
+            分钟后整理
+          </label>
           {invalidMinutes && <p className="sync-error" role="alert">请输入 1 至 1440 之间的整数。</p>}
-          <p className="small muted">随自动采集启停，只生成待审核的候选记忆。修改时间后请保存采集设置。</p>
-          {!unavailable && <div className="row small muted" role="status">
-            <span>{count(data.pendingSessions)} 个会话待整理</span><span>上次整理 {time(data.lastOrganizedAt)}</span>
-            <span>新增候选 {count(data.addedCandidates)} 条</span>
-          </div>}
-        </> : <p className="small muted">{unavailable ? '阶段整理不可用' : '正在读取整理状态…'}</p>}
-      </div>
-    </section>
-  </>
+          <p className="small muted">{hasAutoRemember && form.autoRemember
+            ? '明确的项目决定会在增量导入后直接写入项目记忆，其余新消息会整理成待审核记忆，模型摘要仍待审核。关闭网页后，请保持 Memory Hub 服务运行。'
+            : '新消息会整理成待审核记忆。已生效的记忆可被已接入的 Agent 在新对话中读取。关闭网页后，请保持 Memory Hub 服务运行。'}</p>
+        </div>
+        <details className="manual-tasks">
+          <summary>手动操作与记录</summary>
+          <div className="row">
+            <button type="button" className="btn sm" disabled={!canRun} onClick={() => post({action:'scan'})}>{busy === 'scan' ? '扫描中…' : '立即扫描'}</button>
+            <button type="button" className="btn sm" disabled={!canRun || !data.pendingSessions} onClick={() => post({action:'organize'})}>{busy === 'organize' ? '整理中…' : '立即整理'}</button>
+            <button type="button" className="btn sm" disabled={locked} onClick={()=>open('import')}>仅导入一次</button>
+            <button type="button" className="btn ghost sm" onClick={()=>go('coverage')}>提炼历史会话</button>
+          </div>
+          <div className="row small muted">
+            <span>每 {(data.pollMs ?? 5000)/1000} 秒核对一次</span>
+            {data.lastCheckedAt && <span>上次检查 {new Date(data.lastCheckedAt).toLocaleTimeString('zh-CN')}</span>}
+            <span>上次扫描 {time(data.lastScanAt)}</span><span>最近变化 {time(data.lastChangeAt)}</span>
+            <span>上次整理 {time(data.lastOrganizedAt)}</span><span>累计新增候选 {count(data.addedCandidates)} 条</span>
+            {remembered != null && <span>累计自动记住 {count(remembered)} 条决定</span>}
+          </div>
+        </details>
+      </>}
+    </div>
+  </section>
 }
 
 function expiryTime(value) {
@@ -314,16 +537,21 @@ function Pairing() {
 
   const other = data?.peers[0] || data?.pending[0] || data?.request
   return <section className="mh-group sync-row device-pair" aria-label="配对设备">
-    <h2><Monitor size={17} />配对设备</h2>
+    <h2><Monitor size={17} />跨电脑同步</h2>
     <div>
       <ReadNotice endpoint={network} label="设备状态" />
       {data && <>
+        {!paired && !pending && !waiting && <p>同一台电脑上的 Agent 共用本机库。需要在另一台电脑上继续时，再配对两台设备。</p>}
         {!unavailable && <div className="device-line" role="status" data-online={other?.online && data.enabled}>
           <div><Monitor/><strong>{data.deviceName}</strong><small>本机</small></div>
           <span>{networkStatus(network)}</span>
           <div><Laptop/><strong>{other?.name || '另一台电脑'}</strong><small>{other?.lastSyncAt ? '最近同步 ' + time(other.lastSyncAt) : '同一局域网'}</small></div>
         </div>}
-        <p className="small">{paired ? '两台电脑都在运行时，记忆会自动双向同步。' : '在第一台电脑生成邀请，粘贴到另一台，再回到第一台批准。'}</p>
+        <p className="small">{paired
+          ? data.enabled
+            ? `两台电脑在线时会自动双向同步。应用内的修改会尽快发送，每 ${(data.syncIntervalMs ?? 30000)/1000} 秒再核对一次，有差异才传输记忆。`
+            : '已暂停自动同步。恢复后会自动核对两台电脑的变化。'
+          : '在第一台电脑生成邀请，粘贴到另一台，再回到第一台批准。'}</p>
         <p className="small muted" id="sync-scope">同步项目路径、全部记忆（含待审和遗忘历史）、版本、冲突和来源摘录。会话全文和项目文件留在原设备。</p>
         <div className="row">
           {!paired && !pending && !waiting && <>
@@ -389,7 +617,7 @@ function Pairing() {
 
 export function Continuity() {
   return <div className="sync-settings" role="group" aria-label="同步状态">
-    <Pairing />
     <Collection />
+    <Pairing />
   </div>
 }

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import express from 'express'
 import { createApp } from './app.js'
 import { startBackupScheduler } from './backup.mjs'
+import { registerRefreshPort } from './agents/refresh.mjs'
 
 const port = Number(process.env.PORT ?? 4177)
 if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('端口无效')
@@ -28,6 +29,7 @@ let stopBackups
 let stopping = false
 server.listen(port,host,()=>{
   if (stopping) return
+  registerRefreshPort(app.locals.db,server.address().port)
   stopBackups = startBackupScheduler(app.locals.backups)
   for (const worker of [app.locals.continuity, app.locals.peers, app.locals.summaries]) {
     Promise.resolve().then(()=>worker.start()).catch(()=>console.error('后台同步暂不可用，请检查连接设置。'))

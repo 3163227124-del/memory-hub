@@ -16,17 +16,13 @@ const sensitive = /(?:^|[. _-])(?:o?auth(?:2|tokens?)?|secrets?|creds?|credentia
 const sessionFilePattern = /^[a-z0-9][\w.-]*\.jsonl?$/i;
 const injected = /^(?:#\s*AGENTS\.md instructions\b|\[Request interrupted by user\b|<(?:command-(?:name|message|args)|local-command-[\w-]+|bash-[\w-]+|task-notification|teammate-message|ide_[\w-]+|skill|context|instructions|untrusted_text)\b)/i;
 const strippedBlocks = /<(system|system_reminder|developer|thinking|think|reasoning|tool_call|tool_calls|tool_use|tool_result|hook_context|session_context)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/gi;
-const privateFields = ['private', 'is_private', 'isPrivate'];
 const forbiddenKeys = new Set(['__proto__', 'constructor', 'prototype']);
 const completionChangesFlag = 'HAS_CHANGES';
 
 const string = value => typeof value === 'string' ? value.trim() : '';
 const object = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 
-function confidential(row) {
-  return privateSession(row) || privateFields.some(key => [true, 1, '1', 'true'].includes(row?.[key])) ||
-    row?.visibility === 'private';
-}
+const confidential = privateSession;
 
 function hidden(row) {
   return row?.hidden || row?.isHidden || row?.isMeta || row?.isSynthetic || row?.synthetic || row?.ignored ||
